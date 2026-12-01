@@ -1,0 +1,13 @@
+risk.stop_loss.percent: 0.1
+risk.take_profit.trailing_percent: 0.08
+risk.exit.min_score: 45
+risk.position.max_holdings: 5
+risk.trigger_window_days: 5
+risk.institutional_buy_streak_days: 3
+filters.market_light.bearish_threshold: -3
+risk.exit.breakeven_at: 0.08
+risk.entry_conditions:
+- above_ma60
+- volume_breakout_20d
+- institutional_buy_streak
+risk.exit.trailing_activation: 0.08
