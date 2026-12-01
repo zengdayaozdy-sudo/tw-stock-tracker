@@ -85,8 +85,9 @@ def test_weights_sum_and_rules():
     assert "broker_branches" not in indicator_weights(free, "short", "chips")
     assert indicator_weights(pro, "short", "chips")["broker_branches"] == pytest.approx(0.30)
     assert indicator_weights(pro, "long", "chips")["broker_branches"] == pytest.approx(0.10)
-    base = indicator_weights(free, "short", "chips")["trust_net"]
-    assert indicator_weights(free, "short", "chips", small_cap=True)["trust_net"] > base
+    base = indicator_weights(free, "short", "chips")["trust_holding"]
+    assert indicator_weights(free, "short", "chips", small_cap=True)["trust_holding"] > base
+    assert indicator_weights(free, "short", "chips")["margin"] == 0  # 權重 0 的指標不因鎖頭重分配而得到權重
 
 
 def test_rsi_rises_with_uptrend():

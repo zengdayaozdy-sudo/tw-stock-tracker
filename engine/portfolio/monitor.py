@@ -21,6 +21,7 @@ EXIT_LABELS = {
     "score_drop": "分數跌出門檻",
     "stale": "持有過久未上漲",
     "news": "消息面重大利空",
+    "bearish_exit": "大盤偏空減碼",
 }
 
 
@@ -49,6 +50,10 @@ def effective_stop(h: dict, bearish: bool, cfg: dict) -> float | None:
     if bearish:
         tight = round_tick(h["avg_cost"] * (1 - cfg["stop_loss"]["bearish_market_percent"]), "down")
         stop = max(stop or 0, tight)
+    # 保本停損：最高收盤曾高於成本 breakeven_at 以上，停損上移到成本（含手續費），賺過的單不讓它變成虧損
+    be = (cfg.get("exit") or {}).get("breakeven_at")
+    if be is not None and (h.get("highest_close") or 0) >= h["avg_cost"] * (1 + be):
+        stop = max(stop or 0, round_tick(h["avg_cost"], "up"))
     return stop
 
 
@@ -63,7 +68,7 @@ def check_holding(h: dict, closes: list[tuple[date, float]], scores: dict[str, d
     ex = risk["exit"]
     hits: dict[str, str] = {}
 
-    stop = effective_stop(h, bearish, risk)
+    stop = effective_stop({**h, "highest_close": highest}, bearish, risk)
     if stop and close <= stop:
         hits["stop_loss"] = f"收盤 {close:g} 跌破停損 {stop:g}" + ("（大盤偏空收緊）" if bearish else "")
 
@@ -82,6 +87,10 @@ def check_holding(h: dict, closes: list[tuple[date, float]], scores: dict[str, d
         hits["score_drop"] = f"短線／中長線分數最高 {max(totals):.0f}，低於 {ex['min_score']}"
 
     gain = close / h["avg_cost"] - 1
+    # 大盤轉偏空：報酬不到門檻的持股先出場，降低整體回撤（null＝停用）
+    bx = ex.get("bearish_exit_gain")
+    if bearish and bx is not None and gain <= bx and "stop_loss" not in hits:
+        hits["bearish_exit"] = f"大盤偏空，報酬 {gain:+.1%} 未達 {bx:+.0%}，先降低持股"
     if held_days >= ex["max_holding_days_no_gain"] and gain <= ex["no_gain_threshold"]:
         hits["stale"] = f"持有 {held_days} 個交易日，報酬 {gain:+.1%}，考慮換股"
 

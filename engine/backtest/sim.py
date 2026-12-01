@@ -128,7 +128,7 @@ class PlanStrategy(bt.Strategy):
                 self.exit_reason[sid] = exits[0]
                 self.close(data=data)
                 continue
-            stop = effective_stop(h, bearish, risk)  # 大盤偏空時收緊
+            stop = effective_stop({**h, "highest_close": info["highest"]}, bearish, risk)  # 偏空收緊、保本停損
             if stop:
                 self._place_stop(sid, data, pos.size, stop)
                 info["stop_now"] = stop

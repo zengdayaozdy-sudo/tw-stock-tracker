@@ -39,6 +39,8 @@ exit:
   score_drop_min_days: 0       # 持有未滿此交易日數不以分數出場（0＝不限制；回測比較 0／5／10）
   trailing_activation: 0.05    # 最高收盤曾高於成本 5% 以上才啟動移動停利
   signal_lookback_days: 5      # 登錄交易時，採用幾天內的訊號作為快照與停損停利
+  breakeven_at: null           # 保本停損：最高收盤曾高於成本此比例，停損上移到成本（null＝停用）
+  bearish_exit_gain: null      # 大盤偏空時，報酬 ≤ 此值的持股出場（null＝停用；0＝虧損中的持股出場）
 
 entry_conditions:
   - above_ma60                 # 站上季線

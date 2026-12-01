@@ -1,46 +1,48 @@
 # 評分權重與門檻（初始值，回測後調整）
 
 weights:
-  short:          # 短線
-    fundamental: 0.15
-    technical: 0.50
-    chips: 0.35
+  short:          # 短線（2026-12-01 因子研究調整：原 15／50／35，基本面提高、籌碼降低）
+    fundamental: 0.30
+    technical: 0.45
+    chips: 0.25
   long:           # 中長線
     fundamental: 0.60
     technical: 0.15
     chips: 0.25
 
 # 各面向內指標權重；同一面向內加總需為 1
+# 2026-12-01 因子研究（docs/factor-study-2026-12.md）：權重 0 的指標在調參區間對之後 20／60 日報酬
+# 沒有預測力或方向相反，移除後調參區間與近一年兩段的預測力都提高；指標仍計算並列在評分拆解，只是不計分
 indicators:
   fundamental:
-    revenue_growth: 0.22        # 月營收年增率、連續成長、創新高（權重最高）
-    revenue_acceleration: 0.10  # 近 3 月年增率 − 近 12 月年增率（分析師上修的免費替代）
-    eps_growth: 0.08
-    earnings_surprise: 0.08     # 標準化未預期盈餘（SUE）
-    margin_trend: 0.10
-    roe: 0.07
-    valuation_position: 0.08    # 本益比、淨值比相對歷史位置
-    peg: 0.05                   # 本益比 ÷ 近四季 EPS 年增率
-    order_backlog: 0.07         # 存貨天數年變化＋合約負債年增率
-    balance_sheet: 0.05         # 負債比
-    dividend: 0.05              # 只計入中長線
-    analyst_revision: 0.05      # 受 feature flag（analyst_estimates）控制，需付費資料源
+    revenue_growth: 0.34        # 月營收年增率、連續成長、創新高（兩段期間都最穩定）
+    revenue_acceleration: 0.15  # 近 3 月年增率 − 近 12 月年增率（分析師上修的免費替代）
+    eps_growth: 0.12
+    earnings_surprise: 0.12     # 標準化未預期盈餘（SUE）
+    roe: 0.11
+    dividend: 0.08              # 只計入中長線
+    analyst_revision: 0.08      # 受 feature flag（analyst_estimates）控制，需付費資料源
+    margin_trend: 0             # 毛利率與營益率改善：IC ≈ 0
+    valuation_position: 0       # 估值位置：20／60 日 IC 為負
+    peg: 0                      # 本益成長比：涵蓋率不到一半、方向不一致
+    order_backlog: 0            # 存貨天數與合約負債：近一年方向相反
+    balance_sheet: 0            # 負債比：IC 為負
   technical:
-    ma_alignment: 0.30
-    momentum: 0.20
-    volume_ratio: 0.15
-    breakout: 0.15
-    relative_strength: 0.20     # 近半年（排除最近一個月）相對加權指數報酬
+    ma_alignment: 0.35          # 調參區間 IC 最高
+    momentum: 0.24
+    breakout: 0.18
+    relative_strength: 0.23     # 近半年（排除最近一個月）相對加權指數報酬
+    volume_ratio: 0             # 量能：IC ≈ 0
   chips:
-    foreign_net: 0.17
-    trust_net: 0.17
-    foreign_holding_change: 0.08
-    trust_holding: 0.08         # 投信近 60 日累計買超佔股本
-    margin: 0.10                # 融資大增反向扣分
-    securities_lending: 0.10    # 借券賣出餘額大增反向扣分
-    major_holders: 0.10
-    pledge: 0.05                # 董監質押比 30% 以上扣分，以下為中性
-    broker_branches: 0.15       # 受 feature flag 控制；停用時平均分給其他籌碼指標
+    foreign_net: 0.27
+    foreign_holding_change: 0.13
+    trust_holding: 0.13         # 投信近 60 日累計買超佔股本
+    major_holders: 0.16
+    pledge: 0.08                # 董監質押比 30% 以上扣分，以下為中性
+    broker_branches: 0.23       # 受 feature flag 控制；停用時依比例分給其他籌碼指標
+    trust_net: 0                # 投信 5 日買超：IC ≈ 0（累計佔股本版本較有效）
+    margin: 0                   # 融資減少：5 日 IC −0.028（t −3.1），方向相反
+    securities_lending: 0       # 借券賣出減少：方向不一致
 
 # 只計入中長線的指標
 long_only_indicators:

@@ -8,7 +8,7 @@ from typing import Any
 
 EXIT_LABELS = {
     "stop_loss": "停損", "trailing_stop": "移動停利", "take_profit": "達停利目標", "score_drop": "分數跌出門檻",
-    "stale": "持有過久未上漲", "news": "消息面", "end": "期末",
+    "stale": "持有過久未上漲", "news": "消息面", "bearish_exit": "大盤偏空減碼", "end": "期末",
 }
 
 

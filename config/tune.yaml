@@ -18,11 +18,47 @@ params:
   risk.trigger_window_days: [1, 3, 5]
   risk.institutional_buy_streak_days: [3, 5]
   filters.market_light.bearish_threshold: [-1, -2, -3]
+  # 2026-12-01 新增：保本停損、大盤偏空減碼、進場條件組合（調參區間 黃金交叉勝率 32%、期望值 −0.7%）
+  risk.exit.breakeven_at: [null, 0.05, 0.08, 0.12]
+  risk.exit.bearish_exit_gain: [null, 0.0, 0.03]
+  risk.entry_conditions:
+    - [above_ma60, ma_golden_cross, volume_breakout_20d, institutional_buy_streak]
+    - [above_ma60, volume_breakout_20d, institutional_buy_streak]
+    - [volume_breakout_20d, institutional_buy_streak]
+
 # 會改變評分的參數：每組要重新評分，最後在最佳風控參數下比較
+# 2026-12-01：現行為因子研究後的新權重；「舊權重」為調整前，用來確認新權重在完整回測中也較好
 rescoring:
-  - name: 現行權重
+  - name: 現行權重（因子研究後）
     set: {}
-  - name: 短線技術更重
-    set: {scoring.weights.short.fundamental: 0.10, scoring.weights.short.technical: 0.60, scoring.weights.short.chips: 0.30}
-  - name: 短線籌碼更重
-    set: {scoring.weights.short.fundamental: 0.15, scoring.weights.short.technical: 0.40, scoring.weights.short.chips: 0.45}
+  - name: 舊權重（2026-11 以前）
+    set:
+      scoring.weights.short.fundamental: 0.15
+      scoring.weights.short.technical: 0.50
+      scoring.weights.short.chips: 0.35
+      scoring.indicators.fundamental.revenue_growth: 0.22
+      scoring.indicators.fundamental.revenue_acceleration: 0.10
+      scoring.indicators.fundamental.eps_growth: 0.08
+      scoring.indicators.fundamental.earnings_surprise: 0.08
+      scoring.indicators.fundamental.roe: 0.07
+      scoring.indicators.fundamental.dividend: 0.05
+      scoring.indicators.fundamental.analyst_revision: 0.05
+      scoring.indicators.fundamental.margin_trend: 0.10
+      scoring.indicators.fundamental.valuation_position: 0.08
+      scoring.indicators.fundamental.peg: 0.05
+      scoring.indicators.fundamental.order_backlog: 0.07
+      scoring.indicators.fundamental.balance_sheet: 0.05
+      scoring.indicators.technical.ma_alignment: 0.30
+      scoring.indicators.technical.momentum: 0.20
+      scoring.indicators.technical.breakout: 0.15
+      scoring.indicators.technical.relative_strength: 0.20
+      scoring.indicators.technical.volume_ratio: 0.15
+      scoring.indicators.chips.foreign_net: 0.17
+      scoring.indicators.chips.foreign_holding_change: 0.08
+      scoring.indicators.chips.trust_holding: 0.08
+      scoring.indicators.chips.major_holders: 0.10
+      scoring.indicators.chips.pledge: 0.05
+      scoring.indicators.chips.broker_branches: 0.15
+      scoring.indicators.chips.trust_net: 0.17
+      scoring.indicators.chips.margin: 0.10
+      scoring.indicators.chips.securities_lending: 0.10

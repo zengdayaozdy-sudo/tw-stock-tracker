@@ -100,10 +100,13 @@ def indicator_weights(settings: Settings, horizon: str, dimension: str, small_ca
             w = {k: (target if k == key else v * scale) for k, v in w.items()}
     for key in locked_indicators(settings, dimension):
         if key in w:
-            freed = w.pop(key)  # 未解鎖時平均分給同面向其他指標
-            w = {k: v + freed / len(w) for k, v in w.items()}
-    if dimension == "chips" and small_cap and "trust_net" in w:
-        w["trust_net"] *= cfg["small_cap"]["trust_weight_boost"]
+            freed = w.pop(key)  # 未解鎖時依比例分給同面向其他「有權重」的指標（權重 0 的指標維持不計分）
+            rest = sum(w.values())
+            w = {k: v + freed * v / rest for k, v in w.items()} if rest else w
+    if dimension == "chips" and small_cap:
+        for key in ("trust_net", "trust_holding"):  # 投信在中小型股權重加成（第 6.5 節）
+            if key in w:
+                w[key] *= cfg["small_cap"]["trust_weight_boost"]
     total = sum(w.values())
     return {k: v / total for k, v in w.items()}
 
@@ -260,11 +263,13 @@ def score_universe(settings: Settings, stocks: dict[str, StockFrames],
                     e = scored[sid][key]
                     dim_score += w * e["score"]
                     note = []
-                    if e.get("missing"):
+                    if not w:
+                        note.append("回測無預測力，不計分")
+                    elif e.get("missing"):
                         note.append("資料缺漏，以中性分計")
                     if key == "trust_net" and quarter_end:
                         note.append("季底作帳期")
-                    if key == "trust_net" and small_cap:
+                    if key in ("trust_net", "trust_holding") and small_cap and w:
                         note.append("中小型股，投信權重加成")
                     if key == "valuation_position" and not e.get("missing"):
                         note.append(f"以{indicators[sid][key].extras.get('basis', '本益比')}計")
