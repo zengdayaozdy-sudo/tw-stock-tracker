@@ -962,6 +962,31 @@ def cmd_tune(args) -> None:
     print("報告：reports/tune-report.md、最佳參數：reports/tune-best.yaml")
 
 
+def cmd_factor_study(args) -> None:
+    import json
+    from pathlib import Path
+
+    from engine.backtest.factor_study import render, run_study
+    from engine.backtest.runner import load_context, periods
+    from engine.db import connect
+    from engine.repository import Repository
+
+    settings = load_settings()
+    repo = Repository(connect())
+    latest = repo.latest_series_date("taiex")
+    p = periods(settings, latest)
+    start, end = p["full"]
+    ctx = load_context(settings, repo, start, end)
+    repo.conn.rollback()
+    result = run_study(ctx, settings, step=args.step)
+    text = render(result, {"調參區間": p["tune"], "近一年（保留區間，只對照不調參）": p["holdout"]})
+    print(text)
+    out = Path(args.out or "reports")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "factor-study.md").write_text(text, encoding="utf-8")
+    (out / "factor-panel.json").write_text(json.dumps(result["panel"], ensure_ascii=False), encoding="utf-8")
+
+
 def cmd_setup_study(args) -> None:
     from pathlib import Path
 
@@ -1131,6 +1156,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--rounds", type=int, help="輪數（預設看 config/tune.yaml）")
     p.add_argument("--no-rescoring", action="store_true", help="不比較評分權重組合")
     p.set_defaults(func=cmd_tune)
+
+    p = sub.add_parser("factor-study", help="因子有效性研究：各指標與總分對之後報酬的預測力")
+    p.add_argument("--step", type=int, default=5, help="每隔幾個交易日取樣")
+    p.add_argument("--out", help="報告輸出資料夾")
+    p.set_defaults(func=cmd_factor_study)
 
     p = sub.add_parser("setup-study", help="醞釀名單事件研究（預設調參區間）")
     p.add_argument("--full", action="store_true", help="含保留驗證區間")

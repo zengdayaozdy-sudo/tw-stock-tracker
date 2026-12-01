@@ -32,6 +32,7 @@ on:
           - backtest
           - backtest-holdout
           - setup-study
+          - factor-study
           - screen
           - tune
       args:
@@ -90,11 +91,12 @@ jobs:
             backtest)         python -m engine.cli backtest $ARGS ;;
             backtest-holdout) python -m engine.cli backtest --holdout $ARGS ;;
             setup-study)      python -m engine.cli setup-study $ARGS ;;
+            factor-study)     python -m engine.cli factor-study $ARGS ;;
             screen)           python -m engine.cli screen $ARGS ;;
             tune)             python -m engine.cli tune $ARGS ;;
           esac
       - name: 上傳回測報告
-        if: ${{ (startsWith(inputs.command, 'backtest') || contains(fromJSON('["setup-study","screen","tune"]'), inputs.command)) && always() }}
+        if: ${{ (startsWith(inputs.command, 'backtest') || contains(fromJSON('["setup-study","factor-study","screen","tune"]'), inputs.command)) && always() }}
         uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.command }}-report
