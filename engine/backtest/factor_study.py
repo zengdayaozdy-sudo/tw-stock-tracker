@@ -148,10 +148,11 @@ def summarize(rows: list[dict], start: date, end: date, step: int) -> pd.DataFra
 
 
 LABELS = {f"ind:{k}": v[3] for k, v in SPEC.items()}
+_DIM = {"fundamental": "基本面", "technical": "技術面", "chips": "籌碼面"}
+_HOR = {"short": "短線", "long": "中長線"}
 LABELS.update({
     "total:short": "短線總分", "total:long": "中長線總分",
-    **{f"dim:{d}:{h}": f"{ {'fundamental': '基本面', 'technical': '技術面', 'chips': '籌碼面'}[d] }（{'短線' if h == 'short' else '中長線'}）"
-       for d in DIMENSIONS for h in ("short", "long")},
+    **{f"dim:{d}:{h}": f"{_DIM[d]}（{_HOR[h]}）" for d in DIMENSIONS for h in _HOR},
     "raw:reversal_5d": "〔未納入〕近 5 日反轉", "raw:reversal_20d": "〔未納入〕近 20 日反轉",
     "raw:below_ma20": "〔未納入〕低於月線幅度", "raw:momentum_12_1": "〔未納入〕一年動能（排除近月）",
     "raw:momentum_6_1": "〔未納入〕半年動能（排除近月）", "raw:low_vol_60d": "〔未納入〕低波動",
