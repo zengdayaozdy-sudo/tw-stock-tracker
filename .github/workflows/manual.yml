@@ -42,6 +42,8 @@ on:
 jobs:
   run:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # 研究結果推送到 research/ 分支
     timeout-minutes: 350   # 調參與大量回補可能跑好幾個小時（GitHub 上限 360 分鐘）
     env:
       PLAN: ${{ vars.PLAN || 'free' }}
@@ -102,3 +104,15 @@ jobs:
           name: ${{ inputs.command }}-report
           path: reports/
           if-no-files-found: ignore
+      - name: 研究結果推送到 research 分支
+        if: ${{ (startsWith(inputs.command, 'backtest') || contains(fromJSON('["setup-study","factor-study","screen","tune"]'), inputs.command)) && success() }}
+        run: |
+          gzip -kf reports/*.json 2>/dev/null || true
+          mkdir -p /tmp/out && cp reports/*.md reports/*.yaml reports/*.gz /tmp/out/ 2>/dev/null || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan "research/${{ inputs.command }}-${{ github.run_id }}"
+          git rm -rq --cached . && git clean -fdxq
+          cp /tmp/out/* . && git add -A .
+          git commit -qm "研究結果：${{ inputs.command }}（run ${{ github.run_id }}）"
+          git push -q origin HEAD
