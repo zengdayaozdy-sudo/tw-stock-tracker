@@ -39,14 +39,14 @@ exit:
   score_drop_min_days: 0       # 持有未滿此交易日數不以分數出場（0＝不限制；回測比較 0／5／10）
   trailing_activation: 0.05    # 最高收盤曾高於成本 5% 以上才啟動移動停利
   signal_lookback_days: 5      # 登錄交易時，採用幾天內的訊號作為快照與停損停利
-  breakeven_at: null           # 保本停損：最高收盤曾高於成本此比例，停損上移到成本（null＝停用）
-  bearish_exit_gain: null      # 大盤偏空時，報酬 ≤ 此值的持股出場（null＝停用；0＝虧損中的持股出場）
+  breakeven_at: 0.08           # 保本停損：最高收盤曾高於成本 8%，停損上移到成本（null＝停用；2026-12-01 啟用）
+  bearish_exit_gain: 0.0       # 大盤偏空時，報酬 ≤ 0 的持股出場（null＝停用；2026-12-01 啟用）
 
 entry_conditions:
   - above_ma60                 # 站上季線
-  - ma_golden_cross            # 均線黃金交叉
   - volume_breakout_20d        # 帶量突破 20 日高點
   - institutional_buy_streak   # 法人連續買超
+  # ma_golden_cross（均線黃金交叉）2026-12-01 移除：保留區間勝率 32%、期望值 −0.7%
 trigger_window_days: 3            # 站上季線／黃金交叉：3 日內穿越且今天仍在上方即算（2026-11-10 回測調參區間年化 +42.3% → +49.6%）
 institutional_buy_streak_days: 3  # 外資＋投信合計連續買超天數
 volume_breakout_ratio: 1.5         # 成交量 ≥ 20 日均量 1.5 倍

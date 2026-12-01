@@ -95,7 +95,7 @@ def test_signals_end_to_end(repo):
                     "reason, detail FROM signals WHERE date = %s ORDER BY stock_id", (AS_OF,))
         rows = cur.fetchall()
     sid, triggers, lo, hi, stop, tp, lots, reason, detail = rows[1]
-    assert sid == "2330" and set(triggers) == {"above_ma60", "ma_golden_cross", "volume_breakout_20d"}
+    assert sid == "2330" and set(triggers) == {"above_ma60", "volume_breakout_20d"}
     assert float(hi) == 107.5 and float(stop) < float(lo) < 106 < float(tp)
     assert lots == 1                                      # 100 萬資金：單檔上限 120,000 / 107.5 → 1 張
     assert "帶量突破 20 日高點" in reason and "高分理由" in reason

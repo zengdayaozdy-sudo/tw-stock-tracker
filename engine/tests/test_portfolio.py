@@ -152,10 +152,11 @@ def test_adjust_holding_ignores_events_before_open():
 
 def test_breakeven_stop_after_gain():
     risk = {**RISK, "exit": {**RISK["exit"], "breakeven_at": 0.06}}
+    off = {**RISK, "exit": {**RISK["exit"], "breakeven_at": None}}
     h = _holding(highest_close=107)
     assert effective_stop(h, False, risk) == 100.0                  # 曾漲 7%：停損上移到成本
     assert effective_stop(_holding(highest_close=105), False, risk) == 92.0
-    assert effective_stop(h, False, RISK) == 92.0                   # 預設停用
+    assert effective_stop(h, False, off) == 92.0                    # 停用時不上移
     r = check_holding(_holding(), _closes([100, 104, 107, 103, 101, 100, 100, 100, 100, 99.5]), {}, [], AS_OF,
                       False, risk)
     assert "stop_loss" in r["triggered"]
@@ -166,6 +167,7 @@ def test_bearish_exit_only_when_enabled_and_bearish():
     closes = _closes([100] * 9 + [98])
     assert "bearish_exit" in check_holding(_holding(), closes, {}, [], AS_OF, True, risk)["triggered"]
     assert not check_holding(_holding(), closes, {}, [], AS_OF, False, risk)["triggered"]
-    assert not check_holding(_holding(), closes, {}, [], AS_OF, True, RISK)["triggered"]
+    off = {**RISK, "exit": {**RISK["exit"], "bearish_exit_gain": None}}
+    assert not check_holding(_holding(), closes, {}, [], AS_OF, True, off)["triggered"]
     winning = _closes([100] * 9 + [103])
     assert not check_holding(_holding(), winning, {}, [], AS_OF, True, risk)["triggered"]

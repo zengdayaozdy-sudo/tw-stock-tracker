@@ -63,8 +63,10 @@ def test_above_ma60_cross():
 
 def test_golden_cross():
     closes = list(np.linspace(120, 100, 40)) + [100, 100, 100, 100, 120]
-    t = entry_triggers(frame(closes), EMPTY_CHIPS, AS_OF, RISK)
+    risk = {**RISK, "entry_conditions": [*RISK["entry_conditions"], "ma_golden_cross"]}  # 預設已移除，可在設定檔開回
+    t = entry_triggers(frame(closes), EMPTY_CHIPS, AS_OF, risk)
     assert "ma_golden_cross" in t
+    assert "ma_golden_cross" not in entry_triggers(frame(closes), EMPTY_CHIPS, AS_OF, RISK)
 
 
 def test_volume_breakout_requires_volume():
