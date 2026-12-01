@@ -51,7 +51,7 @@ news:
 market_light:
   # 每項輸入給 +1 偏多 / 0 中性 / -1 偏空，加總後判斷燈號；缺資料的輸入以 0 計
   bullish_threshold: 2
-  bearish_threshold: -2
+  bearish_threshold: -3  # 2026-12-01 調參：-2 → -3
   inputs:
     - taiex_vs_ma60
     - sox_trend

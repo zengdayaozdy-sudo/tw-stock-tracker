@@ -60,7 +60,7 @@ def test_record_buy_with_signal_snapshot(repo):
 def test_buy_without_signal_uses_rule_stop_and_average(repo):
     record_trade(SETTINGS, repo, "2317", DAYS[0], "buy", 200, 1000, fee=0)
     h = record_trade(SETTINGS, repo, "2317", DAYS[1], "buy", 210, 1000, fee=0)["holding"]
-    assert h["stop_loss"] == 184.0             # 200 × (1 − 8%)
+    assert h["stop_loss"] == 180.0             # 200 × (1 − 10%)
     assert h["shares"] == 2000 and h["avg_cost"] == 205
     assert h["opened_date"] == DAYS[0]
 
@@ -92,7 +92,7 @@ def test_holdings_check_writes_sell_signals(repo):
     assert len(repo.signals_on(AS_OF, "sell")) == 1
     text = "\n".join(render_blocks(report_data(SETTINGS, repo, AS_OF)))
     assert "【持股提醒】" in text and "2317 鴻海：跌破停損" in text
-    assert "2330 台積電 1 張｜成本 170.24 現價 179（+5.1%）｜停損 156" in text
+    assert "2330 台積電 1 張｜成本 170.24 現價 179（+5.1%）｜停損 153" in text
 
 
 def test_holdings_news_warning_is_not_sell_reason(repo):

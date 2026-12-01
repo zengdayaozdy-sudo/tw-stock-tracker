@@ -39,7 +39,7 @@ def test_metrics():
 def test_overrides():
     s = apply_overrides(SETTINGS, parse_sets(["risk.stop_loss.percent=0.06", "backtest.allow_odd_lots=false"]))
     assert s.risk["stop_loss"]["percent"] == 0.06 and s.backtest["allow_odd_lots"] is False
-    assert SETTINGS.risk["stop_loss"]["percent"] == 0.08            # 原設定不受影響
+    assert SETTINGS.risk["stop_loss"]["percent"] == 0.10            # 原設定不受影響
     with pytest.raises(ConfigError):
         apply_overrides(SETTINGS, {"risk.nope": "1"})
     with pytest.raises(ConfigError):

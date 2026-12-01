@@ -117,7 +117,7 @@ def test_round_tick():
 
 def test_stop_price_methods():
     cfg = dict(RISK["stop_loss"])
-    assert stop_price(100, 95, cfg) == (92.0, "進場價 −8%")
+    assert stop_price(100, 95, cfg) == (90.0, "進場價 −10%")
     assert stop_price(100, 95, cfg, bearish=True)[0] == 95.0
     cfg["method"] = "ma60"
     stop, basis = stop_price(100, 95, cfg)
@@ -145,7 +145,7 @@ def test_compute_levels():
     assert lv.entry_high == 103.5                      # 102 × 1.01 = 103.02 → 往上取整
     assert lv.entry_low < lv.close
     assert lv.stop_loss < lv.entry_low
-    assert lv.stop_loss == 93.8                        # 102 × 0.92 = 93.84
+    assert lv.stop_loss == 91.8                        # 102 × 0.90 = 91.8
     assert lv.take_profit == 120 and lv.detail["target_basis"] == "前波壓力"
 
 

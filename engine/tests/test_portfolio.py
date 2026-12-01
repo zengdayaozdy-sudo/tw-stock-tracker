@@ -63,7 +63,7 @@ def test_trailing_stop_needs_activation():
 
 
 def test_take_profit_and_score_drop_and_news():
-    scores = {"short": {"date": AS_OF.isoformat(), "total": 42.0}, "long": {"date": AS_OF.isoformat(), "total": 48.0}}
+    scores = {"short": {"date": AS_OF.isoformat(), "total": 40.0}, "long": {"date": AS_OF.isoformat(), "total": 43.0}}
     r = check_holding(_holding(), _closes([100] * 9 + [121]), scores, ["現金增資：公告"], AS_OF, False, RISK)
     assert {"take_profit", "score_drop", "news"} <= set(r["triggered"])
     old = {"short": {"date": (AS_OF - timedelta(days=3)).isoformat(), "total": 10.0}}
