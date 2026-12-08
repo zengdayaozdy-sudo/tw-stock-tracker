@@ -226,6 +226,33 @@ tbody tr:hover { background: color-mix(in srgb, var(--sunken) 70%, var(--line) 3
 .tags { display: flex; flex-wrap: wrap; gap: 5px; }
 td .tags { margin-top: 4px; }
 
+/* 觸發與提示欄：每列控制在一到三行，長字截斷，滑過看全文 */
+td.notes { white-space: normal; min-width: 260px; max-width: 460px; line-height: 1.6; }
+td.notes .clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+td.notes .small { margin-top: 1px; }
+td.notes .tags { flex-wrap: wrap; }
+.tag-more { position: relative; display: inline-flex; }
+.tag-more > summary.tag { cursor: pointer; }
+.tag-more > summary.tag::after { content: "▾"; font-size: 10px; opacity: 0.7; margin-left: 2px; }
+.tag-more[open] > summary.tag::after { content: "▴"; }
+.tag-more > ul {
+  position: absolute; z-index: 20; top: calc(100% + 6px); right: 0; width: min(420px, 80vw); margin: 0; padding: 8px 12px;
+  list-style: none; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow-pop);
+  font-size: 12.5px; line-height: 1.55; color: var(--muted); white-space: normal;
+}
+.tag-more > ul li + li { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+
+/* 盤勢消息摘要列：表格上方一列帶過，點開才列全部標題 */
+.market-note { border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--warn-bg) 35%, var(--panel)); }
+.market-note > summary { display: flex; align-items: center; gap: 10px; padding: 9px 18px; flex-wrap: wrap; }
+.market-note-toggle { margin-left: auto; color: var(--accent); font-weight: 500; }
+.market-note[open] .market-note-toggle { font-size: 0; }
+.market-note[open] .market-note-toggle::after { content: "收合"; font-size: 12.5px; }
+.market-note > ul { margin: 0; padding: 2px 18px 12px; list-style: none; display: grid; gap: 4px; font-size: 13px; line-height: 1.55; }
+.market-note > ul li { display: grid; grid-template-columns: 7.5em 1fr; gap: 10px; }
+.market-note > ul li .faint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 640px) { .market-note > ul li { grid-template-columns: 1fr; gap: 0; } }
+
 /* 大盤燈號 */
 .light { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; }
 .light-dot { position: relative; width: 11px; height: 11px; border-radius: 50%; flex: none; }

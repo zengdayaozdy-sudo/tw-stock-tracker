@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { Change, FlagTags, Panel, StockLink } from "@/components/ui";
+import { Change, FlagTags, MarketNewsNote, Panel, StockLink } from "@/components/ui";
 import { Updated } from "@/components/Updated";
 import { dateLabel, num } from "@/lib/format";
 import { dataUpdates, flagsOn, groupByName, groupMembers, lastCloses, latestDate, market, scoresOn } from "@/lib/queries";
@@ -53,6 +53,7 @@ export default async function GroupPage({ params }: { params: Promise<{ name: st
         </section>
       )}
       <Panel icon="bars" title="成分股排行" meta="依短線分數">
+        <MarketNewsNote items={rows.flatMap((r) => (flags[r.stock_id] ?? []).map((f) => f.reason))} />
         <div className="table-wrap">
           <table>
             <thead>
@@ -77,7 +78,7 @@ export default async function GroupPage({ params }: { params: Promise<{ name: st
                       ? `${num(r.short.fundamental, 0)}／${num(r.short.technical, 0)}／${num(r.short.chips, 0)}`
                       : "—"}
                   </td>
-                  <td className="wrap"><FlagTags flags={flags[r.stock_id]} /></td>
+                  <td className="notes"><FlagTags flags={flags[r.stock_id]} hideMarket /></td>
                 </tr>
               ))}
             </tbody>

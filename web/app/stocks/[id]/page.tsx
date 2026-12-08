@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { addEvent, deleteEvent } from "@/app/actions";
 import { ActionForm } from "@/components/ActionForm";
 import { PriceChart, type Bar, type Marker } from "@/components/PriceChart";
-import { FlagTags, Panel, ScoreBreakdown } from "@/components/ui";
+import { FlagTags, MarketNewsNote, Panel, ScoreBreakdown } from "@/components/ui";
 import { Updated } from "@/components/Updated";
 import { HORIZON_LABELS, money, num, pct, shortDate, timeTaipei, todayTaipei } from "@/lib/format";
 import { dataUpdates, flagsOn, latestDate, latestScores, priceHistory, stock, stockDataDates, stockEvents, stockGroups, stockNews, stockSignals } from "@/lib/queries";
@@ -91,11 +91,12 @@ export default async function StockPage({ params }: { params: Promise<{ id: stri
             </div>
           ))}
         </div>
-        {flags[s.stock_id]?.length ? (
+        {flags[s.stock_id]?.some((f) => !f.reason.startsWith("盤勢消息")) ? (
           <div className="panel-body">
-            <FlagTags flags={flags[s.stock_id]} />
+            <FlagTags flags={flags[s.stock_id]} hideMarket />
           </div>
         ) : null}
+        <MarketNewsNote items={(flags[s.stock_id] ?? []).map((f) => f.reason)} />
         <div className="data-dates" aria-label="資料日期">
           <span>股價<b>{shortDate(dates.price)}</b></span>
           <span>本益比<b>{shortDate(dates.valuation)}</b></span>

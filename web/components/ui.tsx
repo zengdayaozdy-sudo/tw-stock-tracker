@@ -45,17 +45,99 @@ export function StockLink({ id, name }: { id: string; name?: string | null }) {
 type Flag = { filter: string; kind: string; reason: string };
 const KIND_CLASS: Record<string, string> = { exclude: "block", block: "block", warn: "warn" };
 
-export function FlagTags({ flags }: { flags?: Flag[] }) {
-  if (!flags?.length) return null;
+/** 盤勢消息套用到全部自選股，每列內容相同：表格只在上方列一次，列內不重複 */
+const MARKET_PREFIX = "盤勢消息";
+const isMarket = (text: string) => text.startsWith(MARKET_PREFIX);
+const isGroupNews = (text: string) => text.startsWith("族群消息");
+
+/** 同一則新聞會因分類不同（出口管制、國際財經…）各出一筆，以標題去重；回傳「類型：標題」 */
+function dedupeMarket(texts: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const t of texts) {
+    const body = t.replace(/^盤勢消息(（[^）]*）)?：/, "");
+    const title = body.split("：").slice(1).join("：") || body;
+    if (seen.has(title)) continue;
+    seen.add(title);
+    out.push(body);
+  }
+  return out;
+}
+
+/** 盤勢消息摘要列：預設收合，點開看全部標題 */
+export function MarketNewsNote({ items, scope = "全部自選股" }: { items: string[]; scope?: string }) {
+  const list = dedupeMarket(items.filter(isMarket));
+  if (!list.length) return null;
+  return (
+    <details className="market-note">
+      <summary>
+        <span className="tag warn">盤勢消息 {list.length} 則</span>
+        <span className="small muted">適用{scope}，只警示不排除，各列不重複列出</span>
+        <span className="market-note-toggle small">展開</span>
+      </summary>
+      <ul>
+        {list.map((t) => {
+          const [event, ...rest] = t.split("：");
+          return (
+            <li key={t}>
+              <span className="faint">{rest.length ? event : "盤勢"}</span>
+              <span>{rest.length ? rest.join("：") : t}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </details>
+  );
+}
+
+const clip = (t: string, n = 22) => (t.length > n ? `${t.slice(0, n)}…` : t);
+
+/** 標籤列：族群消息超過 1 則時收成一個可展開的標籤，避免一列長成一整面牆 */
+function TagRow({ items, lead }: { items: { text: string; cls: string }[]; lead?: React.ReactNode }) {
+  const group = items.filter((i) => isGroupNews(i.text));
+  const rest = items.filter((i) => !isGroupNews(i.text));
+  if (!rest.length && !group.length && !lead) return null;
   return (
     <span className="tags">
-      {flags.map((f) => (
-        <span key={`${f.filter}-${f.reason}`} className={`tag ${KIND_CLASS[f.kind] ?? ""}`} title={f.reason}>
-          {f.reason.length > 28 ? `${f.reason.slice(0, 28)}…` : f.reason}
+      {lead}
+      {rest.map((i) => (
+        <span key={i.text} className={`tag ${i.cls}`} title={i.text}>
+          {clip(i.text, 28)}
         </span>
       ))}
+      {group.length === 1 && (
+        <span className="tag warn" title={group[0].text}>
+          {clip(group[0].text, 28)}
+        </span>
+      )}
+      {group.length > 1 && (
+        <details className="tag-more">
+          <summary className="tag warn">族群消息 ×{group.length}</summary>
+          <ul>
+            {group.map((g) => (
+              <li key={g.text}>{g.text.replace(/^族群消息/, "")}</li>
+            ))}
+          </ul>
+        </details>
+      )}
     </span>
   );
+}
+
+export function FlagTags({ flags, hideMarket = false }: { flags?: Flag[]; hideMarket?: boolean }) {
+  if (!flags?.length) return null;
+  const market = flags.filter((f) => isMarket(f.reason));
+  const items = flags
+    .filter((f) => !isMarket(f.reason))
+    .map((f) => ({ text: f.reason, cls: KIND_CLASS[f.kind] ?? "" }));
+  const marketCount = dedupeMarket(market.map((f) => f.reason)).length;
+  const lead =
+    !hideMarket && marketCount ? (
+      <span className="tag warn" title={dedupeMarket(market.map((f) => f.reason)).join("\n")}>
+        盤勢消息 ×{marketCount}
+      </span>
+    ) : undefined;
+  return <TagRow items={items} lead={lead} />;
 }
 
 export function Change({ value, digits = 1 }: { value: number | null | undefined; digits?: number }) {
@@ -70,7 +152,10 @@ function lotsText(s: Signal): string {
 
 export function BuySignalTable({ signals, showDate = false }: { signals: Signal[]; showDate?: boolean }) {
   if (!signals.length) return <p className="empty">沒有買進訊號</p>;
+  const marketAll = signals.flatMap((s) => (s.detail?.warnings ?? []).filter(isMarket));
   return (
+    <>
+    <MarketNewsNote items={marketAll} scope="全部買進訊號" />
     <div className="table-wrap">
       <table>
         <thead>
@@ -109,23 +194,27 @@ export function BuySignalTable({ signals, showDate = false }: { signals: Signal[
                 <td className="n down">{num(s.stop_loss)}</td>
                 <td className="n up">{num(s.take_profit)}</td>
                 <td className="n">{lotsText(s)}</td>
-                <td className="wrap">
-                  <div>{(s.detail?.trigger_text ?? []).join("、")}</div>
+                <td className="notes">
+                  <div className="clip" title={(s.detail?.trigger_text ?? []).join("、")}>
+                    {(s.detail?.trigger_text ?? []).join("、")}
+                  </div>
                   {s.detail?.high_score_reasons?.length ? (
-                    <div className="small muted">高分理由：{s.detail.high_score_reasons.join("、")}</div>
+                    <div className="clip small muted" title={s.detail.high_score_reasons.join("、")}>
+                      高分理由：{s.detail.high_score_reasons.join("、")}
+                    </div>
                   ) : null}
-                  <span className="tags">
-                    {s.detail?.regime && s.detail.regime !== "normal" && (
-                      <span className="tag block">
-                        {s.detail.regime_label} ×{s.detail.size_factor}
-                      </span>
-                    )}
-                    {[...(s.detail?.warnings ?? []), ...(s.detail?.sizing?.notes ?? [])].map((w: string) => (
-                      <span key={w} className="tag warn">
-                        {w}
-                      </span>
-                    ))}
-                  </span>
+                  <TagRow
+                    lead={
+                      s.detail?.regime && s.detail.regime !== "normal" ? (
+                        <span className="tag block">
+                          {s.detail.regime_label} ×{s.detail.size_factor}
+                        </span>
+                      ) : undefined
+                    }
+                    items={[...(s.detail?.warnings ?? []), ...(s.detail?.sizing?.notes ?? [])]
+                      .filter((w: string) => !isMarket(w))
+                      .map((w: string) => ({ text: w, cls: "warn" }))}
+                  />
                 </td>
               </tr>
             );
@@ -133,6 +222,7 @@ export function BuySignalTable({ signals, showDate = false }: { signals: Signal[
         </tbody>
       </table>
     </div>
+    </>
   );
 }
 
