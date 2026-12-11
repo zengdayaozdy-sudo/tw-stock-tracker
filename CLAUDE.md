@@ -39,8 +39,8 @@
 
 | 層級 | 技術 |
 |---|---|
-| 程式碼 | GitHub 私人 repo，monorepo |
-| 收盤後批次 | Python 3.12，GitHub Actions 排程執行 |
+| 程式碼 | GitHub 公開 repo（2026-11-25 由私人改為公開），monorepo |
+| 收盤後批次 | Python 3.12，在 GitHub Actions 執行；由 Make 情境「台股追蹤｜排程中樞」以 workflow_dispatch 準時啟動，GitHub 自己的排程只當備援 |
 | 盤中停損監控 | Python 常駐程式，跑在擁有者自有電腦（GitHub Actions 排程延遲不適用），提供 Docker 與 systemd／launchd 啟動設定 |
 | 資料庫 | Neon（PostgreSQL），migration 用 SQL 檔或 Alembic |
 | 網站 | Next.js（App Router）＋TypeScript，部署於 Vercel，單一密碼登入保護 |
@@ -72,7 +72,7 @@
 
 ## 4. 每日運作流程（收盤後批次）
 
-GitHub Actions 於台灣時間週一至週五 15:00 後執行（cron 以 UTC 撰寫並註明換算），遇休市日自動跳過。
+交易日由 Make 啟動 GitHub Actions：17 點多主流程、20 點多補跑（當天已完成就略過）、23 點多晚間補抓；GitHub 排程 18:30、23:30 只當備援（cron 以 UTC 撰寫並註明換算），遇休市日自動跳過。詳見 `docs/runbook.md` 4.1 節與 `.github/workflows/daily.yml`。
 
 1. 抓取資料，寫入資料庫
 2. 資料完整性檢查（筆數、日期、異常值）；失敗則 LINE 警告並中止當日訊號
@@ -346,3 +346,15 @@ GitHub Actions 於台灣時間週一至週五 15:00 後執行（cron 以 UTC 撰
 
 - 文件（README、`docs/`）也一律繁體中文（台灣用語），與介面文字、註解、commit message 相同
 - 網站設計以 4A 等級水準為基準（搭配第 11 節「去除 AI 感、大標一行、結尾不加標點」的要求）
+
+## 來自 Claude 專案的決定與背景
+
+以下整理自 Claude 專案「股票追蹤程式」的記憶（2026-12-11 搬入），與上文重複的不再列出。
+
+- 開發交給 Claude Code；自選股代號由擁有者自己維護，程式不預設任何清單內容。
+- 2026-11-25：自動化改由 Make 當排程與通知的觸發中樞（只限本程式，不含擁有者其他品牌的自動化），計算仍留在 GitHub Actions；Make 為免費方案，額度與情境數上限見 `docs/runbook.md` 4.1.1。
+- 2026-11-25：repo 改為公開，以免 GitHub Actions 私人 repo 分鐘數超額；因此 repo 內（含 `docs/`、測試資料、commit 訊息）不得出現自選股清單、持股、成本、張數、資金金額等私人財務資料，也不得出現任何金鑰或個資，這類資料只放資料庫與 GitHub Secrets。
+- 2026-12-01：擁有者覺得選股不夠準、要求全面檢討；重新調參後決定不重跑已用過的保留驗證區間，新設定直接上線，出場規則以實盤結果判斷（細節見 `docs/decisions.md`、`docs/factor-study-2026-12.md`）。之後若要再用保留區間驗證，必須先問擁有者。
+- 調參目標：最大回撤控制在 15% 以內的前提下追求最高年化報酬。
+
+這個 Claude 專案的 Library 除了系統說明檔外沒有其他檔案，所以沒有建立 `docs/claude-project/`。
