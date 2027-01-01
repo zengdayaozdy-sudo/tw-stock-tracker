@@ -26,6 +26,18 @@ def test_parse_quotes_last_and_bid_fallback():
     assert q["6488"].price == 511 and q["6488"].source == "bid"
 
 
+def test_invalid_quote_does_not_break_batch_or_use_a_negative_price():
+    payload = {"msgArray": [
+        {"c": "2330", "z": "-1", "b": "-1_"},
+        {"c": "6488", "z": "0", "b": "511.0_", "tlong": "9" * 100},
+        {"c": "2317", "z": "153", "tlong": "1794110400000"},
+    ]}
+    q = parse_quotes(payload)
+    assert set(q) == {"6488", "2317"}
+    assert q["6488"].price == 511 and q["6488"].source == "bid" and q["6488"].time is None
+    assert q["2317"].time == datetime.fromtimestamp(1794110400, TZ)
+
+
 def test_fetch_builds_channels_and_batches():
     seen = []
 

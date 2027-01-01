@@ -19,13 +19,14 @@ NOW = datetime(2026, 11, 9, 10, 3, tzinfo=TZ)   # 週一盤中
 
 
 class FakeQuotes:
-    def __init__(self, prices):
+    def __init__(self, prices, when=NOW):
         self.prices = prices
+        self.when = when
         self.calls = []
 
     def fetch(self, stocks):
         self.calls.append(dict(stocks))
-        return {s: Quote(s, p, "last", NOW) for s, p in self.prices.items() if s in stocks}
+        return {s: Quote(s, p, "last", self.when) for s, p in self.prices.items() if s in stocks}
 
 
 def _line():
@@ -58,9 +59,22 @@ def test_stop_alert_once_per_day(repo):
     # 同一天再次跌破不重複提醒
     again = check_once(SETTINGS, repo, quotes, line, NOW.replace(hour=11))
     assert again["alerts"] == [] and len(sent) == 1
-    # 隔天會再提醒
+    # 隔天同一筆舊行情不提醒，也不占用新交易日的推播次數
+    stale = check_once(SETTINGS, repo, quotes, line, NOW.replace(day=10))
+    assert stale["ignored_quotes"] == 2 and stale["quoted"] == 0 and not stale["alerts"] and len(sent) == 1
+    quotes.when = NOW.replace(day=10, second=15)
     nxt = check_once(SETTINGS, repo, quotes, line, NOW.replace(day=10))
     assert nxt["alerts"] == ["2330"] and len(sent) == 2
+
+
+@pytest.mark.parametrize(("when", "price"), [
+    (None, 1900.0), (NOW.replace(tzinfo=None), 1900.0), (NOW.replace(hour=8), 1900.0),
+    (NOW.replace(hour=11), 1900.0), (NOW, -10.0), (NOW, float("nan")),
+])
+def test_invalid_quote_cannot_trigger_stop(repo, when, price):
+    line, sent = _line()
+    result = check_once(SETTINGS, repo, FakeQuotes({"2330": price}, when), line, NOW)
+    assert not result["alerts"] and not sent and result["ignored_quotes"] == 1 and result["quoted"] == 0
 
 
 def test_bearish_tightens_intraday_stop(repo):

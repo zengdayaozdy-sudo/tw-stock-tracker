@@ -15,6 +15,7 @@ python -m engine.backtest.weekly
 - 自選股使用同一份日曆和逐日訊號。回測依公布日更新基本面資料，查詢跨越公布日也會重算。估值基準和指標有效期間每天判斷。入選分數只允許提高，下調、換權重或更改進場條件須用原本的 `tune` 重新產生計畫。
 - `config/tune.yaml` 的 weekly.grid 交叉測試入選與出場分數、單檔資金上限、移動停利和保本停損。先比最大回撤與交易筆數，再比年化報酬。符合門檻的組合、現行設定和單獨調整部位上限的組合再跑高滑價測試。單檔上限另列 6%、8%、10%、12% 對照，固定持股檔數和其餘參數。
 - 向前驗證從調參期的前半段開始。每段用截至前一交易日的累積淨值與已平倉筆數挑選，接下來一段由現金起算，對照現行規則。沒有合格者就用現行規則。驗證的是原滑價選參方法，雙重合格組另列。
+- 選參後另外做分季壓力測試。以現行規則、兩種滑價均合格的最高年化組及僅降低單檔上限至網格最小值的組合為對照，略過重複與不存在的組合。從每季第一個可用交易日以現金起算四季，排除未結束的季度與缺月區間。一般和高滑價以外，另測 `weekly.rolling_extra_slippage`。報告列出一年期報酬中位數、最低報酬、最深回撤與超過回撤目標的期數。逐期起迄日和交易筆數見 JSON 的 `stability[].windows`。各期重疊，不能當作獨立樣本或用來估計未來超標機率，亦不影響參數排名。
 - 每週依最新加權指數日期往前保留 12 個月，不反覆使用保留期選參。若要改正式設定，先看新資料的表現。過去已查閱的期間只能當歷史對照。
 - 淨值按每日收盤估算。交易日缺價或零量時不成交，當天的限價買單失效，賣單等恢復交易。同日未成交的買單先依限價預留族群額度。跳空、盤中成交順序及流動性可能造成實際結果偏離。
 - 上市櫃模型從資料庫記錄的上市或上櫃日開始使用股價、量能、估值與籌碼，並排除下市當日以後的資料。興櫃行情仍保留在資料庫。轉板公司若只有最近一次掛牌日，轉板以前的紀錄也不會納入。
@@ -34,7 +35,7 @@ python -m engine.backtest.weekly
 | 外資台指期淨未平倉 | [期交所 OpenAPI](https://openapi.taifex.com.tw/) | 僅取臺股期貨的外資及陸資，核對多方減空方。漏抓時使用[公開歷史彙整](https://github.com/optoptoptopt/taiwan-futures-daily)，至少要有一天和已知資料重疊，重疊值須全部一致。 |
 | 美元兌台幣 | [臺灣銀行歷史牌告](https://rate.bot.com.tw/xrt/history) | 取美元即期買賣中價。任一側缺值就略過。 |
 | 費半與台積電 ADR | [Nasdaq SOX](https://www.nasdaq.com/market-activity/index/sox/historical)、[Nasdaq TSM](https://www.nasdaq.com/market-activity/stocks/tsm/historical) | [Yahoo Finance](https://finance.yahoo.com/quote/TSM/history/) 為備援，費半另有 [FRED](https://fred.stlouisfed.org/series/NASDAQSOX)。按紐約交易日記錄原始收盤價，台股燈號只使用當日以前的美股資料。 |
-| 股權分散與盤中報價 | [集保](https://www.tdcc.com.tw/) 與[證交所 MIS](https://mis.twse.com.tw/) | 集保每週累積，盤中報價仍可能延遲。 |
+| 股權分散與盤中報價 | [集保](https://www.tdcc.com.tw/) 與[證交所 MIS](https://mis.twse.com.tw/) | 集保每週累積。盤中停損只採用當天監控時段內有時間戳記的正價報價，預留一分鐘供請求來回及時鐘差。報價仍可能延遲，略過的筆數記在心跳紀錄的 `ignored_quotes`。 |
 
 ### 歷史回補與限制
 

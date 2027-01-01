@@ -39,11 +39,12 @@ def parse_quotes(payload: dict) -> dict[str, Quote]:
         if not sid:
             continue
         last = to_number(m.get("z"))
-        price, source = (last, "last") if last else (_first(m.get("b")), "bid")
-        if not price:
+        price, source = (last, "last") if last is not None and last > 0 else (_first(m.get("b")), "bid")
+        if price is None or price <= 0:
             continue  # 沒有成交也沒有委買（例如暫停交易）
-        ts = m.get("tlong")
-        when = datetime.fromtimestamp(int(ts) / 1000, TZ) if str(ts or "").isdigit() else None
+        # MIS 的 tlong 是 Unix 毫秒。單一檔時間異常時仍可解析同批其他股票。
+        ts = str(m.get("tlong") or "").strip()
+        when = datetime.fromtimestamp(int(ts) / 1000, TZ) if len(ts) == 13 and ts.isdecimal() else None
         out[sid] = Quote(sid, price, source, when, to_number(m.get("y")))
     return out
 

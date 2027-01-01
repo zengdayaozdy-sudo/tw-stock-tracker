@@ -6,6 +6,7 @@ import json
 from dataclasses import replace
 from itertools import product
 from pathlib import Path
+from statistics import median
 
 from engine.adjust import adjust_points
 from engine.backtest.plan import Planner
@@ -108,6 +109,51 @@ def stress_results(rows, objective):
             "best_stress": max(passed, key=lambda i: Trial({}, rows[i]["metrics"], 0).key(objective), default=None)}
 
 
+def quarterly_windows(calendar, stop):
+    """每季起算四季，排除尚未結束的季別和整月缺資料的區間。"""
+    quarters = calendar.to_period("Q")
+    for q in quarters.unique():
+        if (q + 3).end_time.date() > stop:
+            break
+        dates = calendar[(quarters >= q) & (quarters <= q + 3)]
+        if len(dates.to_period("M").unique()) == 12:
+            yield dates
+
+
+def stability(ctx, plans, settings, summary, extra_slippage):
+    """固定已選組合，逐季從現金重播。僅檢查風險，不以重疊樣本重新排名。"""
+    periods = list(quarterly_windows(ctx.calendar, ctx.stop))
+    if not periods:
+        return []
+    slips = sorted({summary["slippage"], summary["stress_slippage"], *extra_slippage})
+    if any(not 0 <= v < 1 for v in slips):
+        raise BacktestError("滑價比例必須介於 0（含）到 1（不含）")
+    trials = summary["trials"]
+    checks = {0: "現行"}
+    selected = summary["best_stress"]
+    if selected is not None and selected != 0:
+        checks[selected] = "雙重合格組"
+    limits = [(t["changes"][POSITION_LIMIT], i) for i, t in enumerate(trials)
+              if set(t["changes"]) == {POSITION_LIMIT} and t["changes"][POSITION_LIMIT] < summary["position_limit"]]
+    if limits:
+        limit, i = min(limits)
+        checks.setdefault(i, f"僅限單檔 {limit:.0%}")
+    result = []
+    for index, name in checks.items():
+        for slip in slips:
+            tests = []
+            for dates in periods:
+                m, _ = replay(ctx, plans, settings, trials[index]["changes"], dates, stress=slip)
+                tests.append({k: m[k] for k in ("start", "end", "total_return", "max_drawdown", "trades")})
+            returns = [t["total_return"] for t in tests]
+            drawdowns = [t["max_drawdown"] for t in tests]
+            result.append({"trial": index, "name": name, "slippage": slip, "windows": tests,
+                           "median_return": median(returns), "lowest_return": min(returns),
+                           "worst_drawdown": min(drawdowns),
+                           "breaches": sum(d < summary["objective"]["max_drawdown"] for d in drawdowns)})
+    return result
+
+
 def evaluate_search(ctx, plans, settings, cfg, rows):
     objective = cfg["objective"]
     weekly = cfg["weekly"]
@@ -192,6 +238,15 @@ def render(summary):
     for n, fold in enumerate(summary["folds"], 1):
         lines += [row(f"第 {n} 段現行", fold["baseline"]),
                   row(f"第 {n} 段 {changes(fold['winner'])}", fold["selected"])]
+    if summary.get("stability"):
+        lines += ["", "## 分季起算的一年期壓力測試", "",
+                  f"每季以現金起算四季。超標指該段最大回撤超過 {abs(obj['max_drawdown']):.0%}。"
+                  "各期互相重疊，僅用於檢查選參後的風險，不重新排名。", "",
+                  "| 組合 | 滑價 | 報酬中位數 | 最低報酬 | 最深回撤 | 超標期數 |",
+                  "|---|---:|---:|---:|---:|---:|"]
+        for r in summary["stability"]:
+            lines.append(f"| {r['name']} | {r['slippage']:.2%} | {pct(r['median_return'])} | "
+                         f"{pct(r['lowest_return'])} | {pct(r['worst_drawdown'])} | {r['breaches']}/{len(r['windows'])} |")
     if "review" in summary:
         lines += ["", "## 近一年歷史重播", "", "此期間與先前研究重疊，屬歷史對照，未用來計算排名。"
                   "各組均從現金開始。", "", *header]
@@ -242,6 +297,7 @@ def main():
         if len(rows) % 10 == 0:
             print(f"已完成 {len(rows)} 組", flush=True)
     summary = evaluate_search(ctx, plans, settings, cfg, rows)
+    summary["stability"] = stability(ctx, plans, settings, summary, cfg["weekly"].get("rolling_extra_slippage", []))
     summary["fingerprint"] = fingerprint(settings, ctx)
     save(summary, Path("reports"))
 

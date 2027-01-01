@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import platform
 import shutil
 import subprocess
@@ -78,6 +79,7 @@ def ex_dividend_today(repo: Repository, ids: list[str], today: date) -> set[str]
 
 
 def check_once(settings: Settings, repo: Repository, quotes, line, now: datetime) -> dict[str, Any]:
+    now = now.astimezone(TZ)
     today = now.date()
     holdings = [h for h in repo.holdings() if h["opened_date"] <= today]
     if not holdings:
@@ -87,7 +89,18 @@ def check_once(settings: Settings, repo: Repository, quotes, line, now: datetime
         cur.execute("SELECT stock_id, market, name FROM stocks WHERE stock_id = ANY(%s)",
                     ([h["stock_id"] for h in holdings],))
         meta = {s: (m, n) for s, m, n in cur.fetchall()}
-    prices = quotes.fetch({h["stock_id"]: meta.get(h["stock_id"], ("twse", None))[0] for h in holdings})
+    stocks = {h["stock_id"]: meta.get(h["stock_id"], ("twse", None))[0] for h in holdings}
+    raw = quotes.fetch(stocks)
+    # MIS 開盤前或快取未更新時可能仍回傳前一交易日的行情。now 為發出請求前的時間。
+    cfg = settings.notify["intraday"]
+    start = datetime.combine(today, _clock(cfg["start"]), tzinfo=TZ)
+    end = min(datetime.combine(today, _clock(cfg["end"]), tzinfo=TZ), now + timedelta(minutes=1))
+    prices = {sid: q for sid, q in raw.items()
+              if sid in stocks and q.stock_id == sid and math.isfinite(q.price) and q.price > 0
+              and q.time is not None and q.time.tzinfo is not None and start <= q.time <= end}
+    ignored = len(raw) - len(prices)
+    if ignored:
+        log.warning("已略過 %d 筆非當日盤中或無效報價", ignored)
     done = alerted_today(repo, today)
     adjustments = repo.adjustments([h["stock_id"] for h in holdings])
     ex_today = ex_dividend_today(repo, [h["stock_id"] for h in holdings], today)
@@ -104,6 +117,8 @@ def check_once(settings: Settings, repo: Repository, quotes, line, now: datetime
                      # 除權息當天早上 交易所參考價常還沒公布，停損無法先下調，提醒時標註避免誤判
                      "ex_dividend_unadjusted": h["stock_id"] in ex_today and not any(d == today for d, _f in events)})
     out: dict[str, Any] = {"checked": len(holdings), "quoted": len(prices), "alerts": [h["stock_id"] for h in hits]}
+    if ignored:
+        out["ignored_quotes"] = ignored
     if not hits:
         return out
     prefs = {"intraday_stop_loss": True, **(repo.setting("notify", {}) or {})}
@@ -185,7 +200,8 @@ class Monitor:
             repo = Repository(conn)
             result = check_once(self.settings, repo, self.quotes, self.line, now)
             heartbeat(conn, MONITOR_JOB, {"checked": result["checked"], "alerts": result["alerts"],
-                                          "at": now.isoformat()})
+                                          "quoted": result.get("quoted", 0),
+                                          "ignored_quotes": result.get("ignored_quotes", 0), "at": now.isoformat()})
             self._errors = 0
             if result["alerts"]:
                 log.warning("停損提醒：%s", "、".join(result["alerts"]))

@@ -103,3 +103,48 @@ def test_size_controls_include_failed_baseline_and_stress(monkeypatch):
     assert summary["best_stress"] is None and "stress" not in trials[2]
     assert trials[1]["stress"] == metric
     assert "| 6% | +5.00% | -20.00% | +5.00% | -20.00% | 31 |" in weekly.render(summary)
+
+
+def test_quarterly_windows_exclude_unfinished_year_and_missing_months():
+    from engine.backtest.weekly import quarterly_windows
+
+    cal = pd.bdate_range("2023-01-03", "2026-02-18")
+    blocks = list(quarterly_windows(cal, date(2026, 2, 18)))
+    assert len(blocks) == 9
+    assert blocks[0][0] == cal[0] and blocks[-1][-1] == pd.Timestamp("2025-12-31")
+    assert all(len(w.to_period("M").unique()) == 12 for w in blocks)
+    incomplete = cal[cal.to_period("M") != pd.Period("2023-06")]
+    assert len(list(quarterly_windows(incomplete, date(2026, 2, 18)))) == 7
+    assert not list(quarterly_windows(cal[:65], date(2023, 4, 30)))
+
+
+def test_stability_freezes_candidates_and_reports_breaches(monkeypatch):
+    from types import SimpleNamespace
+
+    from engine.backtest import weekly
+
+    cal = pd.bdate_range("2023-01-03", "2024-03-29")
+    ctx = SimpleNamespace(calendar=cal, stop=date(2024, 3, 31))
+    trials = [{"changes": v} for v in [{}, {weekly.POSITION_LIMIT: 0.06}, {MIN_SCORE: 65}, {MIN_SCORE: 70}]]
+    summary = dict(trials=trials, best_stress=2, objective=OBJ, position_limit=0.12, slippage=0.001, stress_slippage=0.003)
+    seen = []
+
+    def replay(ctx, plans, settings, changes, calendar, stress):
+        seen.append((changes, calendar[0], stress))
+        value = 0.05 if calendar[0].month == 1 else -0.01
+        return dict(start=str(calendar[0].date()), end=str(calendar[-1].date()), total_return=value, trades=21,
+                    max_drawdown=-0.15 if stress < 0.005 else -0.18), {}
+
+    monkeypatch.setattr(weekly, "replay", replay)
+    stats = weekly.stability(ctx, {}, S, summary, [0.002, 0.005, 0.003])
+    assert len(stats) == 12 and len(seen) == 24 and not any(v == {MIN_SCORE: 70} for v, _, _ in seen)
+    assert {r["trial"] for r in stats} == {0, 1, 2}
+    for r in stats:
+        assert len(r["windows"]) == 2 and r["lowest_return"] == -0.01 and r["median_return"] == 0.02
+        assert r["breaches"] == (2 if r["slippage"] == 0.005 else 0)
+    assert len(weekly.stability(ctx, {}, S, {**summary, "best_stress": 1}, [])) == 4
+    only_base = {**summary, "trials": trials[:1], "best_stress": None}
+    assert {r["trial"] for r in weekly.stability(ctx, {}, S, only_base, [])} == {0}
+    with pytest.raises(BacktestError, match="滑價"):
+        weekly.stability(ctx, {}, S, only_base, [-0.001])
+    assert summary["best_stress"] == 2 and trials[0]["changes"] == {}
