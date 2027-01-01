@@ -13,6 +13,10 @@ from engine.sources.common import SourceError, to_int
 from engine.sources.exchanges import _is_common_stock
 
 
+class StatementUnavailable(SourceError):
+    """來源明示沒有同口徑申報。與下載失敗、格式異動區分，舊報表可保留空白。"""
+
+
 def revenue_published_date(year: int, month: int) -> date:
     return date(year + (month == 12), month % 12 + 1, 10)
 
@@ -168,7 +172,7 @@ def quarter_row(report: Report, previous: Report | None = None) -> dict:
             "published_date": quarter_published_date(report.end), "metrics": metrics}
 
 
-def fetch_quarter(exchange, sid: str, period: str, cache: dict | None = None) -> dict:
+def fetch_quarter(exchange, sid: str, period: str, cache: dict | None = None, *, cache_only: bool = False) -> dict:
     """優先合併報表，無合併申報才讀個別報表。年報與前三季須使用同一報表類型。"""
     y, q = map(int, period.split("Q"))
     cache = {} if cache is None else cache
@@ -176,12 +180,14 @@ def fetch_quarter(exchange, sid: str, period: str, cache: dict | None = None) ->
     def load(quarter, report_type):
         key = (sid, y, quarter, report_type)
         if key not in cache:
+            if cache_only:
+                return None
             body = exchange.http.get_bytes(exchange.settings.sources["mops"]["quarter"],
                                            {"step": 1, "CO_ID": sid, "SYEAR": y,
                                             "SSEASON": quarter, "REPORT_ID": report_type})
             if b"ix:nonFraction" not in body:
                 empty = ("查無", "無資料", "無符合", "未查得", "檔案不存在")
-                if report_type == "C" and any(s in decode_tw(body) for s in empty):
+                if any(s in decode_tw(body) for s in empty):
                     return None
                 raise SourceError(f"{sid} {y}Q{quarter} 未取得有效財報")
             cache[key] = parse_report(body, sid, y, quarter)
@@ -192,5 +198,7 @@ def fetch_quarter(exchange, sid: str, period: str, cache: dict | None = None) ->
         if report:
             need_prev = q > 1 and not {"EPS", "IncomeAfterTaxes"} <= report.quarter.keys()
             prev = load(q - 1, report_type) if need_prev else None
+            if need_prev and prev is None:
+                raise StatementUnavailable(f"{sid} {period} 缺少同一報表類型的上一季累計")
             return quarter_row(report, prev)
-    raise SourceError(f"{sid} {period} 查無財報")
+    raise StatementUnavailable(f"{sid} {period} 查無財報")

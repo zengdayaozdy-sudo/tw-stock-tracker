@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from engine.config import Settings
 from engine.quality import QualityReport, check_chips, check_price_jumps, check_prices
 from engine.repository import UPSERT_SPECS, Repository
-from engine.sources import archive, official, statements
+from engine.sources import archive, bulk_statements, official, statements
 from engine.sources.common import SourceError
 from engine.sources.exchanges import ExchangeClient
 
@@ -232,7 +232,11 @@ def refresh_financials(repo: Repository, exchange: ExchangeClient, ids: list[str
     previous = (month - timedelta(days=1)).replace(day=1)
     count += fill_month(repo, exchange, markets, previous, today, warnings)
     want = expected_quarter_period(today)
-    todo = sorted(missing_financials(repo, ids, "quarter", want))
+    missing = missing_financials(repo, ids, "quarter", want)
+    bulk = bulk_statements.bulk_quarters(exchange, sorted(missing), want, {}, warnings)
+    if bulk:
+        count += repo.upsert("financials", bulk, missing_only=True)
+    todo = sorted(missing - {row["stock_id"] for row in bulk})
     # 晚公告的公司不阻擋其餘公司，隔天更換取件起點。
     if len(todo) > 4:
         offset = (today.toordinal() * 4) % len(todo)

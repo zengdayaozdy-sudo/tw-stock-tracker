@@ -12,7 +12,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 
 from engine.pipeline import DATA_ERRORS, fill_month, missing_financials, valid_history_patch
-from engine.sources import archive, statements
+from engine.sources import archive, bulk_statements, statements
 
 log = logging.getLogger(__name__)
 AUTO_KEY = "public_history_auto"
@@ -174,11 +174,23 @@ def backfill(repo, exchange, ids: list[str], years: int, today: date, *, auto=Fa
             counts["financials"] += fill_month(repo, exchange, valid, a, end, warnings)
         elif kind == "quarter":
             period = f"{a.year}Q{a.month//3}"
-            for sid in sorted(missing_financials(repo, list(candidates), "quarter", period)):
+            missing = missing_financials(repo, list(candidates), "quarter", period)
+            bulk = bulk_statements.bulk_quarters(exchange, sorted(missing), period, report_cache, warnings)
+            if bulk:
+                counts["financials"] += repo.upsert("financials", bulk, missing_only=True)
+                repo.conn.commit()
+            for sid in sorted(missing - {row["stock_id"] for row in bulk}):
                 if time.monotonic() >= deadline:
                     return False
                 try:
                     row = statements.fetch_quarter(exchange, sid, period, report_cache)
+                except statements.StatementUnavailable as exc:
+                    # 舊期別若當年沒有同口徑申報，保留空值。不可永遠佔住自動回補清單。
+                    if (today - statements.quarter_published_date(b)).days > 180:
+                        warnings.append(f"{exc}，保留原值或空白")
+                    else:
+                        warnings.append(f"{sid} {period} 季報讀取失敗 {exc}")
+                    continue
                 except DATA_ERRORS as exc:
                     warnings.append(f"{sid} {period} 季報讀取失敗 {exc}")
                     continue

@@ -38,7 +38,7 @@ python -m engine.backtest.weekly
 | 交易日、行情、估值、三大法人、融資券、借券 | [證交所](https://openapi.twse.com.tw/) 與 [櫃買中心](https://www.tpex.org.tw/openapi/) | 歷史整批日報按市場及日期下載。成交量、法人及借券用股，融資融券用張。[上市](https://www.twse.com.tw/zh/trading/margin/twt93u.html)與[上櫃借券](https://www.tpex.org.tw/zh-tw/mainboard/trading/margin-trading/sbl.html)依前日餘額、賣出、還券與調整數核對。 |
 | 外資持股比例 | [上市統計](https://www.twse.com.tw/zh/trading/foreign/mi-qfiis.html) 及 [上櫃排行](https://www.tpex.org.tw/zh-tw/mainboard/trading/major-institutional/stock-ocfi.html) | 每日修補最近十個日曆日，核對實際交易日及 0–100% 範圍。 |
 | 月營收 | [上市彙總](https://data.gov.tw/dataset/18420)、[上櫃彙總](https://data.gov.tw/dataset/56510) 與[公開資訊觀測站](https://mops.twse.com.tw/) | 當期彙總採出表日和次月 10 日較晚者。歷史按市場及年月讀取國內外公司分表，金額從仟元轉為元。 |
-| 季報 | [公開資訊觀測站 iXBRL](https://academy.twse.com.tw/page/library/tips/6.html) | 逐公司核對年、季、科目、期間及單位。先查合併，無申報才查個別。第四季損益以全年減前三季累計，EPS 也採差額估算，股本變動或四捨五入可能造成差異。資產負債表直接取期末值。 |
+| 季報 | [公開資訊觀測站 iXBRL](https://academy.twse.com.tw/page/library/tips/6.html) 及[案例文件整批下載](https://mops.twse.com.tw/mops/#/web/t203sb02) | 逐公司核對年、季、科目、期間及單位。先查合併，無申報才查個別。第四季損益以全年減前三季累計，EPS 也採差額估算，股本變動或四捨五入可能造成差異。資產負債表直接取期末值。 |
 | 公司行動、0050 | [上市每日行情](https://www.twse.com.tw/zh/trading/historical/stock-day.html)、[ETF 分割](https://www.twse.com.tw/zh/announcement/split/twtcau.html)及[櫃買除權息](https://www.tpex.org.tw/zh-tw/announce/market/ex/cal.html) | 依當日公告的前收盤與參考價還原除權息、分割和減資。0050 收盤按月查詢，[2025 年 6 月分割停牌期](https://www.twse.com.tw/staticFiles/news/news/tsecnews/8a8216d696b406fc0196ce27c2e90063.pdf)保留空白並略過缺漏警告。 |
 | 外資台指期淨未平倉 | [期交所 OpenAPI](https://openapi.taifex.com.tw/) | 僅取臺股期貨的外資及陸資，核對多方減空方。漏抓時使用[公開歷史彙整](https://github.com/optoptoptopt/taiwan-futures-daily)，至少要有一天和已知資料重疊，重疊值須全部一致。 |
 | 美元兌台幣 | [臺灣銀行歷史牌告](https://rate.bot.com.tw/xrt/history) | 取美元即期買賣中價。任一側缺值就略過。 |
@@ -52,6 +52,7 @@ python -m engine.backtest.weekly
 - 每週維護的 `holders` 先讀官方當期股權分散表。以加權指數日曆判定各週末交易日，假日提早收盤的週別也會檢查。只補自選股與持股掛牌期間有成交價的週末，跳過當週。歸檔自 2026-04-30 起持續留存。預設每次檢查最新四個缺漏週，需要一次查完整個期間可執行 `python -m engine.cli holders --history`。
 - 有缺週才讀取歸檔。先核對當週整檔大戶比率與官方一致，再檢查各週日期、分級、比例及已有紀錄。來源未同步或資料衝突會留下提示，不改舊值。網站分開顯示集保及董監質押的最近報表日期，涵蓋率只表示那一期的完整度。董監質押僅保存最新一次出表，不能還原更早每一期的實況。
 - 財報的流動和非流動合約負債分列，訂單能見度只採流動項目。金融業損益表列示的淨收益另存為 `NetRevenue`，不作一般營業收入或稅後淨利。
+- 同季缺少至少 50 家申報時，優先下載該季整批檔。同一次作業會共用已核對的前三季累計，計算第四季時只採同一公司的同一種報表。下載有上限，僅讀取指定公司檔案，結束即關閉暫存。少量回補、整批延遲或單檔異常時，回到逐家核對。若期限已過 180 天且來源明示沒有該期申報或缺少同口徑的前期累計，記錄提示並保留空白。暫時性連線錯誤仍會重試。
 - 新增自選股即使有足夠的股價歷史，仍會檢查是否缺少較早的營收與季報。由每日主流程的 `backfill-new` 逐批處理，手動 `backfill --years 5` 可執行更長時間。兩者的進度分別存在 `settings`，每次依相同清單與年數接續。先抓近期財報、籌碼、年線，再補其餘歷史。網站「系統狀態」可看涵蓋檔數、回補待辦與市場指標日期。
 - 交易所、台銀與公開資訊觀測站均有請求間隔。股價或籌碼停止公布，或欄位無法確認時，保留缺值及警告。已存的歷史觀測不因切換來源被替換。
 - 每次收盤更新會檢查前十個日曆日的成交價量、股價淨值比及殖利率、三大法人和融資融券。外資持股與借券也會查當天。各項按交易日和市場查整批日報，只補空欄。無成交不補價，不把缺少本益比視為零。日報中斷時保留缺口，下一次在檢查範圍內重試。超過範圍可透過歷史回補處理。

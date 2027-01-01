@@ -117,6 +117,9 @@ ai:
 mops:
   verified: true
   quarter: https://mopsov.twse.com.tw/server-java/t164sb01
+  # 公開資訊觀測站「案例文件整批下載」。大量缺漏先讀同季整批檔，少量缺漏仍逐家查。
+  quarter_bulk: https://mopsov.twse.com.tw/server-java/FileDownLoad?step=9&functionName=show_file2&fileName=tifrs-{year}Q{quarter}.zip&filePath=/ifrs/{year}/
+  quarter_bulk_min_issuers: 50
   revenue: https://mopsov.twse.com.tw/nas/t21/{market}/t21sc03_{year}_{month}_{part}.html
   announcements: https://mops.twse.com.tw/mops/api/t05st02
   announcement_detail: https://mops.twse.com.tw/mops/api/t05st02_detail

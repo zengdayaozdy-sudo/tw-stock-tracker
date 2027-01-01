@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any
+from typing import Any, BinaryIO
 from urllib.parse import urlsplit
 
 import httpx
@@ -109,6 +109,33 @@ class HttpClient:
     def get_bytes(self, url: str, params: dict[str, Any] | None = None) -> bytes:
         return self._get(url, params, lambda r: r.content)
 
+    def _throttle(self, host: str | None) -> None:
+        if host and host in self.min_intervals:
+            remaining = self._last_request.get(host, 0) + self.min_intervals[host] - time.monotonic()
+            if remaining > 0:
+                self.sleep(remaining)
+            self._last_request[host] = time.monotonic()
+
+    def download_zip(self, url: str, out: BinaryIO, *, limit: int) -> None:
+        """整季檔直接寫入暫存，不把上百 MB 留在記憶體。單次失敗交由呼叫者切回個別申報。"""
+        self._throttle(urlsplit(url).hostname)
+        try:
+            with self.client.stream("GET", url) as resp:
+                resp.raise_for_status()
+                if (to_number(resp.headers.get("content-length")) or 0) > limit:
+                    raise SourceError("整季壓縮檔超過大小上限")
+                for chunk in resp.iter_bytes(chunk_size=512 * 1024):
+                    if not out.tell() and not chunk.startswith(b"PK\x03\x04"):
+                        raise SourceError("整季檔未提供有效 ZIP")
+                    if out.tell() + len(chunk) > limit:
+                        raise SourceError("整季壓縮檔超過大小上限")
+                    out.write(chunk)
+                if not out.tell():
+                    raise SourceError("整季檔無資料")
+                out.seek(0)
+        except (httpx.HTTPError, OSError) as exc:
+            raise SourceError(f"整季檔下載失敗 {exc}") from exc
+
     def post_json(self, url: str, payload: dict[str, Any]) -> Any:
         """POST JSON 並解析 JSON 回應（公開資訊觀測站新版 API）。"""
         return self._get(url, None, lambda r: r.json(), payload=payload)
@@ -119,11 +146,7 @@ class HttpClient:
         host = urlsplit(url).hostname
         for attempt in range(self.max_retries + 1):
             try:
-                if host and host in self.min_intervals:
-                    remaining = self._last_request.get(host, 0) + self.min_intervals[host] - time.monotonic()
-                    if remaining > 0:
-                        self.sleep(remaining)
-                    self._last_request[host] = time.monotonic()
+                self._throttle(host)
                 if payload is not None:
                     resp = self.client.post(url, json=payload)
                 else:
