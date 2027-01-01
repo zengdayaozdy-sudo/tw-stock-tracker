@@ -8,7 +8,7 @@ from datetime import date, timedelta
 
 from engine.config import Settings
 from engine.quality import QualityReport, check_chips, check_price_jumps, check_prices
-from engine.repository import Repository
+from engine.repository import UPSERT_SPECS, Repository
 from engine.sources import archive, official, statements
 from engine.sources.common import SourceError
 from engine.sources.exchanges import ExchangeClient
@@ -254,6 +254,21 @@ def refresh_financials(repo: Repository, exchange: ExchangeClient, ids: list[str
     return count
 
 
+def valid_history_patch(row, known, market: str, kind: str, warnings: list[str]) -> bool:
+    """舊行情與估值只補缺欄。拒絕數字互相矛盾的日報，避免拼成不存在的交易紀錄。"""
+    price = kind == "prices"
+    columns = UPSERT_SPECS["daily_prices" if price else "valuations"][1]
+    if price and (any((row.get(c) or 0) <= 0 for c in columns)
+                  or not (row["low"] <= min(row["open"], row["close"]) <= max(row["open"], row["close"]) <= row["high"])):
+        warnings.append(f"{market} {row['date']} {row['stock_id']} 成交價量不完整或超出當日範圍，略過補抓")
+        return False
+    if any(known.get(c) is not None and row.get(c) is not None and float(known[c]) != row[c] for c in columns):
+        label = "行情" if price else "估值"
+        warnings.append(f"{market} {row['date']} {row['stock_id']} {label}與已存欄位不一致，略過補抓")
+        return False
+    return any(known.get(c) is None and row.get(c) is not None for c in columns)
+
+
 def repair_recent_reports(repo, exchange, ids: list[str], today: date, warnings: list[str]) -> dict[str, int]:
     """補最近十日內已收盤的舊報表。依市場、日期下載，沒有成交的日子不建立籌碼。"""
     counts = {key + "_history": 0 for key in ("prices", "valuations", "institutional", "margin")}
@@ -265,7 +280,7 @@ def repair_recent_reports(repo, exchange, ids: list[str], today: date, warnings:
         "WITH days AS (SELECT date FROM market_series WHERE series='taiex' AND date>=%s AND date<%s "
         "UNION SELECT date FROM daily_prices WHERE date>=%s AND date<%s AND close>0) "
         "SELECT d.date,s.market,s.stock_id,p.close,p.open,p.high,p.low,p.volume,p.turnover,"
-        "v.pb IS NULL OR v.dividend_yield IS NULL,"
+        "v.pe,v.pb,v.dividend_yield,"
         "c.foreign_net IS NULL OR c.trust_net IS NULL OR c.dealer_net IS NULL,"
         "c.margin_balance IS NULL OR c.short_balance IS NULL "
         "FROM stocks s CROSS JOIN days d LEFT JOIN daily_prices p ON p.stock_id=s.stock_id AND p.date=d.date "
@@ -274,15 +289,18 @@ def repair_recent_reports(repo, exchange, ids: list[str], today: date, warnings:
         "WHERE s.stock_id=ANY(%s) AND (s.listed_date IS NULL OR d.date>=s.listed_date) "
         "AND (s.delisted_date IS NULL OR d.date<s.delisted_date)", (start, today, start, today, ids))
     gaps = {}
-    partial_prices = {}
-    for day, market, sid, close, op, high, low, vol, turnover, val, inst, margin in rows:
+    partial = {}
+    for day, market, sid, close, op, high, low, vol, turnover, pe, pb, dy, inst, margin in rows:
         batch = gaps.setdefault((day, market), {})
         if None in (close, op, high, low, vol, turnover):
             batch.setdefault("prices", set()).add(sid)
-            partial_prices[sid, day] = dict(close=close, open=op, high=high, low=low, volume=vol, turnover=turnover)
+            partial["prices", sid, day] = dict(close=close, open=op, high=high, low=low, volume=vol, turnover=turnover)
+        if pb is None or dy is None:
+            batch.setdefault("valuations", set()).add(sid)
+            partial["valuations", sid, day] = dict(pe=pe, pb=pb, dividend_yield=dy)
         if close is None or close <= 0:
             batch.setdefault("no_close", set()).add(sid)
-        for key, missing in (("valuations", val), ("institutional", inst), ("margin", margin)):
+        for key, missing in (("institutional", inst), ("margin", margin)):
             if missing:
                 batch.setdefault(key, set()).add(sid)
     failures = 0
@@ -305,21 +323,10 @@ def repair_recent_reports(repo, exchange, ids: list[str], today: date, warnings:
                     return counts
                 continue
             failures = 0
-            if key == "prices":
-                accepted = []
-                for r in data:
-                    known = partial_prices[r["stock_id"], day]
-                    if any((r.get(c) or 0) <= 0 for c in known):
-                        continue
-                    if not (r["low"] <= min(r["open"], r["close"]) <= max(r["open"], r["close"]) <= r["high"]):
-                        continue
-                    if any(v is not None and float(v) != r[c] for c, v in known.items()):
-                        warnings.append(f"{market} {day} {r['stock_id']} 行情與已存欄位不一致，略過補抓")
-                        continue
-                    accepted.append(r)
-                data = accepted
-                no_close.difference_update(r["stock_id"] for r in data)
             if key in ("prices", "valuations"):
+                data = [r for r in data if valid_history_patch(r, partial[key, r["stock_id"], day], market, key, warnings)]
+                if key == "prices":
+                    no_close.difference_update(r["stock_id"] for r in data)
                 table = "daily_prices" if key == "prices" else "valuations"
                 n = repo.upsert(table, data, missing_only=True)
             else:

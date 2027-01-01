@@ -31,7 +31,8 @@ def test_resumes_after_prices_cross_minimum(seeded, monkeypatch):
     def download(exchange, market, key, day):
         calls.append((market, key, day))
         elapsed[0] += 1
-        values = {"prices": {"close": 85, "volume": 500}, "institutional": {"foreign_net": 42, "trust_net": 7},
+        values = {"prices": dict(open=84, high=86, low=83, close=85, volume=500, turnover=42300),
+                  "institutional": {"foreign_net": 42, "trust_net": 7},
                   "valuations": {"pb": 1.5}, "margin": {"margin_balance": 20}, "sbl": {"sbl_balance": 9},
                   "shareholding": {"foreign_holding_pct": 10}}
         return [{"stock_id": sid, "date": day, **values[key]} for sid in ids]
@@ -63,6 +64,70 @@ def test_failed_tasks_are_retried(seeded, monkeypatch):
     assert len(seeded.setting(AUTO_KEY)["retry"]) == 4
     monkeypatch.setattr("engine.sources.archive.daily_archive", lambda *args: [])
     assert not backfill(seeded, None, ["2330"], 1, D, auto=True)["pending"]
+
+
+def test_backfill_repairs_partial_ohlc_and_yield_once(seeded, monkeypatch):
+    repo = seeded
+    repo.upsert("daily_prices", [dict(stock_id="2330", date=D, close=85, volume=500)])
+    repo.upsert("valuations", [dict(stock_id="2330", date=D, pe=None, pb=1.5)])
+    requests = []
+
+    def daily(exchange, market, key, day):
+        if day != D or key not in ("prices", "valuations"):
+            return []
+        requests.append(key)
+        data = (dict(open=84, high=86, low=83, close=85, volume=500, turnover=42300)
+                if key == "prices" else dict(pe=None, pb=1.5, dividend_yield=0))
+        return [dict(stock_id="2330", date=D, **data)]
+
+    monkeypatch.setattr("engine.sources.archive.daily_archive", daily)
+    first = backfill(repo, None, ["2330"], 5, D)
+    assert first["prices"] == first["valuations"] == 1
+    assert not backfill(repo, None, ["2330"], 5, D)["pending"]
+    assert requests == ["prices", "valuations"]
+    row = repo.conn.execute("SELECT open,high,low,close,volume,turnover,pe,pb,dividend_yield FROM daily_prices "
+                            "JOIN valuations USING(stock_id,date) WHERE stock_id='2330' AND date=%s", (D,)).fetchone()
+    assert row == (84, 86, 83, 85, 500, 42300, None, 1.5, 0)
+
+
+def test_backfill_refuses_mixed_or_invalid_prices_and_valuations(seeded, monkeypatch):
+    repo = seeded
+    repo.upsert("daily_prices", [dict(stock_id="2330", date=D, high=90)])
+    repo.upsert("valuations", [dict(stock_id="2330", date=D, pb=1.5)])
+
+    def daily(exchange, market, key, day):
+        if day != D:
+            return []
+        if key == "prices":
+            return [dict(stock_id=sid, date=D, open=84, high=86, low=lo, close=85, volume=500, turnover=42300)
+                    for sid, lo in [("2330", 83), ("2317", 88)]]
+        return [dict(stock_id="2330", date=D, pb=3, dividend_yield=7)] if key == "valuations" else []
+
+    monkeypatch.setattr("engine.sources.archive.daily_archive", daily)
+    result = backfill(repo, None, ["2330", "2317"], 5, D)
+    assert result["warning_count"] >= 2
+    assert not repo.closes(["2330", "2317"], D, D)
+    assert repo.conn.execute("SELECT pb,dividend_yield FROM valuations").fetchall() == [(1.5, None)]
+
+
+def test_valuation_without_price_neither_blocks_quote_nor_gets_mixed(seeded, monkeypatch):
+    repo = seeded
+    repo.upsert("valuations", [dict(stock_id="2330", date=D, pb=1.5),
+                               dict(stock_id="2317", date=D, pb=1, dividend_yield=0)])
+
+    def daily(exchange, market, key, day):
+        if day != D:
+            return []
+        if key == "prices":
+            return [dict(stock_id="2330", date=D, open=84, high=86, low=83, close=85, volume=500, turnover=42300)]
+        return [dict(stock_id=sid, date=D, pb=2, dividend_yield=7)
+                for sid in ("2330", "2317")] if key == "valuations" else []
+
+    monkeypatch.setattr("engine.sources.archive.daily_archive", daily)
+    result = backfill(repo, None, ["2330", "2317"], 5, D)
+    assert result["prices"] == 1 and result["warning_count"] == 1
+    assert repo.conn.execute("SELECT pb,dividend_yield FROM valuations ORDER BY stock_id").fetchall() == [
+        (1, 0), (1.5, None)]
 
 
 def test_partial_report_repair_preserves_values_and_dates(seeded):

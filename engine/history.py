@@ -11,7 +11,7 @@ from calendar import monthrange
 from collections import defaultdict
 from datetime import date, timedelta
 
-from engine.pipeline import DATA_ERRORS, fill_month, missing_financials
+from engine.pipeline import DATA_ERRORS, fill_month, missing_financials, valid_history_patch
 from engine.sources import archive, statements
 
 log = logging.getLogger(__name__)
@@ -99,19 +99,32 @@ def _jobs(markets, start, end, days):
 
 def _coverage(repo, ids, start, end):
     result = defaultdict(set)
+    partial = {}
+    # 只有部分填入的資料列需要帶回原值核對，不傳回五年完整行情。虧損公司可無本益比。
     with repo.conn.cursor() as cur:
         cur.execute(
-            "SELECT p.stock_id,p.date,p.close>0 AND p.volume IS NOT NULL,v.stock_id IS NOT NULL,"
+            "SELECT stock_id,date,"
+            "CASE WHEN p.close>0 AND p.open IS NOT NULL AND p.high IS NOT NULL AND p.low IS NOT NULL "
+            "AND p.volume IS NOT NULL AND p.turnover IS NOT NULL THEN NULL ELSE COALESCE(to_jsonb(p),'{}'::jsonb) END,"
+            "CASE WHEN v.pb IS NOT NULL AND v.dividend_yield IS NOT NULL THEN NULL "
+            "ELSE COALESCE(to_jsonb(v),'{}'::jsonb) END,"
             "c.foreign_net IS NOT NULL AND c.trust_net IS NOT NULL AND c.dealer_net IS NOT NULL,"
             "c.margin_balance IS NOT NULL AND c.short_balance IS NOT NULL,c.sbl_balance IS NOT NULL,"
-            "c.foreign_holding_pct IS NOT NULL FROM daily_prices p LEFT JOIN valuations v USING(stock_id,date) "
-            "LEFT JOIN chips c USING(stock_id,date) WHERE p.stock_id=ANY(%s) AND p.date BETWEEN %s AND %s",
-            (ids, start, end))
-        for sid, day, *present in cur:
-            for key, ok in zip(archive.TWSE_KEYS, present, strict=True):
+            "c.foreign_holding_pct IS NOT NULL "
+            "FROM (SELECT * FROM daily_prices WHERE stock_id=ANY(%s) AND date BETWEEN %s AND %s) p "
+            "FULL JOIN (SELECT * FROM valuations WHERE stock_id=ANY(%s) AND date BETWEEN %s AND %s) v "
+            "USING(stock_id,date) LEFT JOIN chips c USING(stock_id,date)",
+            (ids, start, end, ids, start, end))
+        for sid, day, price, valuation, inst, margin, sbl, holding in cur:
+            for key, existing in (("prices", price), ("valuations", valuation)):
+                if existing is None:
+                    result[key, day].add(sid)
+                elif existing:
+                    partial[key, sid, day] = existing
+            for key, ok in (("institutional", inst), ("margin", margin), ("sbl", sbl), ("shareholding", holding)):
                 if ok:
                     result[key, day].add(sid)
-    return result
+    return result, partial
 
 
 def backfill(repo, exchange, ids: list[str], years: int, today: date, *, auto=False, max_seconds=19_200) -> dict:
@@ -137,7 +150,7 @@ def backfill(repo, exchange, ids: list[str], years: int, today: date, *, auto=Fa
     if state.get("layout") != layout:
         state.update(layout=layout, cursor=0, retry=[])
     jobs = list(_jobs(markets, start, end, days))
-    coverage = _coverage(repo, ids, start, end)
+    coverage, partial = _coverage(repo, ids, start, end)
     counts, warnings, report_cache = defaultdict(int), [], {}
     retry = list(state["retry"])
     # 先做新工作再重試，避免同一批晚公告的報表阻擋後面所有行情。
@@ -175,8 +188,11 @@ def backfill(repo, exchange, ids: list[str], years: int, today: date, *, auto=Fa
             wanted = candidates - coverage[kind, a]
             if not wanted:
                 return True
-            rows = [r for r in archive.daily_archive(exchange, market, kind, a) if r["stock_id"] in wanted]
+            rows = [r for r in archive.daily_archive(exchange, market, kind, a)
+                    if r["stock_id"] in wanted and r["date"] == a]
             if kind in ("prices", "valuations"):
+                rows = [r for r in rows if valid_history_patch(
+                    r, partial.get((kind, r["stock_id"], a), {}), market, kind, warnings)]
                 table = "daily_prices" if kind == "prices" else "valuations"
                 counts[kind] += repo.upsert(table, rows, missing_only=True)
             else:

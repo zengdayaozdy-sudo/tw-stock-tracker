@@ -128,6 +128,27 @@ def test_recent_report_interruption_leaves_gap_for_retry(conn, monkeypatch):
     assert "保留缺口" in warnings[-1]
 
 
+def test_recent_valuation_repairs_only_compatible_rows(conn, monkeypatch):
+    repo = Repository(conn)
+    _stocks(repo)
+    day = D - timedelta(days=3)
+    ids = ["2317", "2330"]
+    repo.upsert("daily_prices", [dict(stock_id=s, date=day, open=50, high=52, low=49, close=51,
+                                      volume=500, turnover=25500) for s in ids])
+    repo.upsert("valuations", [dict(stock_id=s, date=day, pe=None, pb=1.5) for s in ids])
+
+    def daily(ex, market, key, d):
+        return [dict(stock_id=s, date=day, pe=None, pb=pb, dividend_yield=0)
+                for s, pb in zip(ids, [1.5, 3], strict=True)] if key == "valuations" else []
+
+    monkeypatch.setattr("engine.sources.archive.daily_archive", daily)
+    warnings = []
+    assert repair_recent_reports(repo, None, ids, D, warnings)["valuations_history"] == 1
+    assert len(warnings) == 1 and "估值與已存欄位不一致" in warnings[0]
+    assert conn.execute("SELECT pb,dividend_yield FROM valuations ORDER BY stock_id").fetchall() == [
+        (1.5, 0), (1.5, None)]
+
+
 def test_holdings_require_actual_date_and_valid_percentage():
     data = {"twse": {"date": "20261221", "stat": "OK", "fields": ["證券代號", "全體外資及陸資持股比率"],
                      "data": [["2330", 0], ["2317", 123]]},
