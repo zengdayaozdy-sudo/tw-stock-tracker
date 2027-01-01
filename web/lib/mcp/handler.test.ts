@@ -110,11 +110,36 @@ describe("2026-07-28 無狀態協定", () => {
     const msg = await message(await serveMcp(rpc("tools/list"), TOKEN, "path"));
     const tools = msg.result.tools as { name: string; annotations?: Record<string, boolean> }[];
     const names = tools.map((t) => t.name);
-    for (const n of ["get_overview", "get_daily_summary", "get_stock", "get_watchlist", "list_signals", "get_portfolio", "add_to_watchlist", "record_trade"])
+    for (const n of ["get_overview", "get_market_news", "get_earnings_calendar", "get_daily_summary", "get_stock", "get_watchlist", "list_signals", "get_portfolio", "add_to_watchlist", "record_trade"])
       expect(names).toContain(n);
     expect(tools.find((t) => t.name === "get_watchlist")?.annotations?.readOnlyHint).toBe(true);
     expect(tools.find((t) => t.name === "remove_from_watchlist")?.annotations?.destructiveHint).toBe(true);
     expect(names.some((n) => /order|place/.test(n))).toBe(false); // 不提供下單
+  });
+
+  it("Finnhub 工具透過已驗證的 MCP 查詢，拒絕無效代號及過大的範圍", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json([{ headline: "測試", source: "測試來源", url: "https://example.org/a", datetime: 1700000000 }]))
+      .mockResolvedValueOnce(Response.json({ earningsCalendar: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("FINNHUB_API_KEY", "test-key");
+    const call = async (name: string, args: Record<string, unknown>) =>
+      message(await serveMcp(rpc("tools/call", { name, arguments: args }), TOKEN, "header"));
+    try {
+      const news = await call("get_market_news", { symbol: " tsm " });
+      expect(JSON.parse(news.result.content[0].text)).toMatchObject({ symbol: "TSM", news: [{ headline: "測試" }] });
+      expect(fetchMock.mock.calls[0][0]).toContain("/company-news?symbol=TSM&");
+      const calendar = await call("get_earnings_calendar", {});
+      expect(JSON.parse(calendar.result.content[0].text)).toMatchObject({ total: 0, earnings: [], offset: 0 });
+      const badSymbol = await call("get_market_news", { symbol: "2330.TW" });
+      expect(badSymbol.error ?? badSymbol.result?.isError).toBeTruthy();
+      const badDays = await call("get_earnings_calendar", { days: 31 });
+      expect(badDays.error ?? badDays.result?.isError).toBeTruthy();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("get_watchlist 回傳自選股、收盤價與分數", async () => {

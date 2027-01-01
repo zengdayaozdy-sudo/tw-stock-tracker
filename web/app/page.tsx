@@ -3,6 +3,7 @@ import { CountUp } from "@/components/CountUp";
 import { DivBar } from "@/components/DivBar";
 import { Icon } from "@/components/Icon";
 import { Updated } from "@/components/Updated";
+import { FinnhubPanels } from "@/components/FinnhubPanels";
 import { BuySignalTable, Change, Panel, StockLink } from "@/components/ui";
 import { LIGHT_LABELS, dateLabel, money, num, reboundEvidence, timeTaipei, tone } from "@/lib/format";
 import { dailySummary, dataUpdates, holdingsDetail, lastHeartbeat, latestDate, latestJob, market, signalsOn } from "@/lib/queries";
@@ -91,6 +92,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
       <>
         <h1>總覽</h1>
         <p className="notice">資料庫還沒有評分資料，請先執行每日排程</p>
+        {!requested && <FinnhubPanels />}
       </>
     );
 
@@ -414,6 +416,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
           )}
         </Panel>
       </div>
+      {!requested && <FinnhubPanels />}
       <p className="faint small" style={{ marginTop: 16 }}>
         資料日期 {date}｜僅供參考，買賣請自行判斷
       </p>

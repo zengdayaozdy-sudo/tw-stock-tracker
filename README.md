@@ -79,10 +79,17 @@ Next.js 16（App Router）＋TypeScript，部署在 Vercel，單一密碼登入�
 | `SITE_PASSWORD` | 網站登入密碼 |
 | `SESSION_SECRET` | 至少 16 字元的隨機字串，例如 `openssl rand -hex 32` 的輸出 |
 | `MCP_TOKEN` | 選用。MCP 接口的存取權杖，至少 32 字元，例如 `openssl rand -hex 32` 的輸出；未設定時 MCP 接口關閉 |
+| `FINNHUB_API_KEY` | 選用。在 [Finnhub 控制台](https://finnhub.io/dashboard) 取得，正式站設為 Vercel Production Secret。只供伺服器讀取。 |
 
 推送到 `main` 即自動部署。方案、費用與風控規則由每日排程的 `sync-config` 寫入資料庫，網站與引擎使用同一份設定。
 
-本機開發：`cd web && npm install && npm run dev`（`web/.env.local` 放上述三個變數）。
+本機開發：`cd web && npm install && npm run dev`（`web/.env.local` 放上述必要變數和需要測試的選用變數）。
+
+### Finnhub 新聞與美股財報
+
+登入後在總覽底部可看最新 5 則國際市場新聞（台灣時間）及含今天起 7 天的美股財報（美東日期與公告時段）。新聞保留原文並附來源連結，財報空值顯示「—」。指定歷史日期時隱藏兩區。資料僅供查閱，不寫入台股評分、排雷或回測。
+
+使用 [Finnhub REST API](https://finnhub.io/docs/api) 的 `/news`、`/company-news`、`/calendar/earnings`。每個伺服器執行個體按查詢快取新聞 5 分鐘、財報 30 分鐘，遇到 HTTP 429 暫停新請求 1 分鐘。未設定金鑰時隱藏區塊，MCP 呼叫會提示缺少設定。變更 Vercel 金鑰後須重新部署。
 
 ## MCP 接口（讓 Claude 直接讀取與操作）
 
@@ -105,6 +112,8 @@ claude.ai：設定 → 連接器 → 新增自訂連接器 → 網址填 `https:
 | 工具 | 用途 |
 |---|---|
 | `get_overview` | 當日大盤燈號、族群強弱、買進訊號、賣出提醒、持股、系統狀態 |
+| `get_market_news` | 最新市場新聞，指定 `symbol`（例如 TSM）查近 7 天公司新聞。`limit` 預設 10，最多 30 則 |
+| `get_earnings_calendar` | 美股財報日程，可選 `symbol`、`days`（1–30，預設 7）、`offset`（略過筆數，每頁 50 筆） |
 | `get_daily_summary` | 盤勢總結（漲跌原因）與隔日操作計畫 |
 | `search_stocks` | 以代號或名稱搜尋股票 |
 | `get_stock` | 個股評分拆解、訊號與參考價位、排雷紀錄、事件、近期股價 |

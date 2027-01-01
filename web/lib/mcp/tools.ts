@@ -6,6 +6,7 @@ import "server-only";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
+import { earningsCalendar, marketNews, usSymbol } from "../finnhub";
 import { reboundEvidence, todayTaipei } from "../format";
 import * as m from "../mutations";
 import * as q from "../queries";
@@ -73,6 +74,43 @@ async function withNames<T extends { stock_id: string }>(rows: T[]): Promise<(T 
 
 export function registerTools(server: McpServer) {
   // ================= 讀取 =================
+
+  server.registerTool(
+    "get_market_news",
+    {
+      title: "國際市場新聞",
+      description: "查詢 Finnhub 最新市場新聞，指定美股代號可查近 7 天公司新聞。提供標題、來源、原文網址及 UTC 發布時間。",
+      inputSchema: z.object({ symbol: usSymbol.optional(), limit: z.int().min(1).max(30).default(10) }),
+      annotations: { ...READ, openWorldHint: true },
+    },
+    async ({ symbol, limit }) => {
+      const result = await marketNews(symbol);
+      if (!result.ok) return errorText(result.error);
+      return json({ source: "Finnhub", symbol, news: result.data.slice(0, limit) });
+    },
+  );
+
+  server.registerTool(
+    "get_earnings_calendar",
+    {
+      title: "美股財報行事曆",
+      description: "查詢 Finnhub 從美東今天起的美股財報日期、時段、調整後 EPS 和營收預估與實際值。可指定美股代號，預設 7 天。",
+      inputSchema: z.object({
+        symbol: usSymbol.optional(),
+        days: z.int().min(1).max(30).default(7),
+        offset: z.int().min(0).default(0).describe("略過的筆數，每頁最多 50 筆"),
+      }),
+      annotations: { ...READ, openWorldHint: true },
+    },
+    async ({ symbol, days, offset }) => {
+      const result = await earningsCalendar(symbol, days);
+      if (!result.ok) return errorText(result.error);
+      return json({
+        source: "Finnhub", time_zone: "America/New_York", from: result.from, to: result.to,
+        total: result.data.length, offset, earnings: result.data.slice(offset, offset + 50),
+      });
+    },
+  );
 
   server.registerTool(
     "get_overview",
