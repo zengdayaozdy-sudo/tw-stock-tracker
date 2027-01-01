@@ -24,7 +24,7 @@ METRIC_KEYS = {
     "operating_income": ("OperatingIncome",),
     # 金融業舊季報的科目用單數。母公司權益及綜合損益均不能代替稅後淨利。
     "net_income": ("IncomeAfterTaxes", "IncomeAfterTax"),
-    "equity": ("Equity", "EquityAttributableToOwnersOfParent_per", "TotalEquity"),
+    "equity": ("Equity", "TotalEquity"),  # 股東權益金額，不能用母公司權益占比替代
     "liabilities": ("Liabilities", "TotalLiabilities"),
     "assets": ("TotalAssets",),
     "inventories": ("Inventories",),

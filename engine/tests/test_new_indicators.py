@@ -121,6 +121,12 @@ def test_msci_events_only_for_large_caps():
     assert {e["date"] for e in nov} == {date(2026, 11, 11), date(2026, 11, 30)}  # 12/01 生效 → 11/30 收盤換股
 
 
+def test_noncurrent_contract_liabilities_do_not_enter_the_current_liability_indicator():
+    cases = _quarters([{"ContractLiabilitiesNoncurrent": v} for v in (10, 20, 30, 40, 50)])
+    result = fundamental(pd.DataFrame(cases), pd.DataFrame(), AS_OF, CFG)
+    assert result["order_backlog"].current(AS_OF) is None
+
+
 def test_roe_uses_four_consecutive_net_income_observations():
     base = {"IncomeAfterTax": 25, "Equity": 1000, "EquityAttributableToOwnersOfParent": 990,
             "TotalConsolidatedProfitForThePeriod": 5}
@@ -131,5 +137,8 @@ def test_roe_uses_four_consecutive_net_income_observations():
 
     assert roe(rows[:4]) == pytest.approx(10.5)
     assert roe(rows[:2] + rows[3:]) is None
+    percent_only = {**base, "Equity": None, "EquityAttributableToOwnersOfParent_per": 48}
+    assert roe(_quarters([percent_only] * 4)) is None
+    assert roe(_quarters([{**percent_only, "TotalEquity": 1000}] * 4)) == pytest.approx(10.0)
     rows[1]["metrics"] = {**base, "IncomeAfterTax": None}
     assert roe(rows[:4]) is None

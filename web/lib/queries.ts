@@ -1,5 +1,6 @@
 import "server-only";
 import { db } from "./db";
+import { expectedReportPeriods, todayTaipei } from "./format";
 
 // 資料表結構見 db/migrations。所有日期為台灣交易日（YYYY-MM-DD 字串）。
 
@@ -397,22 +398,24 @@ export async function jobsRecent(days = 14) {
     ORDER BY started_at DESC LIMIT 200`;
 }
 
-/** 行情與籌碼按最近台股交易日核對，財報按已可用的最新期別。美股保留紐約交易日。 */
+/** 行情按最新個股或加權指數交易日核對。財報按應有期別，整期缺漏不回退。 */
 export async function sourceCoverage() {
+  const today = todayTaipei();
+  const { revenue, quarter } = expectedReportPeriods(today);
   const [row] = await db()`
     WITH tracked AS (SELECT stock_id FROM watchlist UNION SELECT stock_id FROM holdings WHERE shares > 0),
-    latest AS (SELECT max(date) AS day FROM daily_prices),
-    periods AS (
-      SELECT max(period) FILTER (WHERE period_type = 'month') AS month,
-             max(period) FILTER (WHERE period_type = 'quarter') AS quarter
-      FROM financials JOIN tracked USING (stock_id)
-      WHERE published_date <= (now() AT TIME ZONE 'Asia/Taipei')::date
-    )
+    latest AS (SELECT greatest(
+      (SELECT max(date) FROM daily_prices WHERE date <= ${today}::date),
+      (SELECT max(date) FROM market_series WHERE series = 'taiex' AND date <= ${today}::date)
+    ) AS day),
+    periods AS (SELECT ${revenue}::text AS month, ${quarter}::text AS quarter)
     SELECT latest.day, periods.month, periods.quarter, count(t.stock_id)::int AS total,
-           count(*) FILTER (WHERE p.close > 0 AND p.volume IS NOT NULL)::int AS prices,
-           count(*) FILTER (WHERE v.pe IS NOT NULL OR v.pb IS NOT NULL OR v.dividend_yield IS NOT NULL)::int AS valuations,
+           count(*) FILTER (WHERE p.low > 0 AND p.open BETWEEN p.low AND p.high AND p.close BETWEEN p.low AND p.high
+             AND p.volume > 0 AND p.turnover > 0)::int AS prices,
+           count(*) FILTER (WHERE v.pb IS NOT NULL AND v.dividend_yield IS NOT NULL)::int AS valuations,
            count(*) FILTER (WHERE c.foreign_net IS NOT NULL AND c.trust_net IS NOT NULL
-             AND c.dealer_net IS NOT NULL)::int AS institutional, count(c.foreign_holding_pct)::int AS holding,
+             AND c.dealer_net IS NOT NULL)::int AS institutional,
+           count(*) FILTER (WHERE c.foreign_holding_pct BETWEEN 0 AND 100)::int AS holding,
            count(*) FILTER (WHERE c.margin_balance IS NOT NULL AND c.short_balance IS NOT NULL)::int AS margin,
            count(c.sbl_balance)::int AS sbl,
            count(m.metrics->>'revenue')::int AS revenue,
@@ -420,15 +423,16 @@ export async function sourceCoverage() {
              AND COALESCE(q.metrics->>'IncomeAfterTaxes',q.metrics->>'IncomeAfterTax') IS NOT NULL)::int AS reports,
            (SELECT jsonb_object_agg(series, last_day) FROM
              (SELECT series, max(date) AS last_day FROM market_series
-              WHERE series IN ('sox','tsm_adr','usd_twd','foreign_tx_oi','etf_0050','taiex') GROUP BY series) y) AS series
+              WHERE series IN ('sox','tsm_adr','usd_twd','foreign_tx_oi','etf_0050','taiex')
+                AND date <= ${today}::date GROUP BY series) y) AS series
     FROM latest CROSS JOIN periods LEFT JOIN tracked t ON true
     LEFT JOIN daily_prices p ON p.stock_id=t.stock_id AND p.date=latest.day
     LEFT JOIN valuations v ON v.stock_id=t.stock_id AND v.date=latest.day
     LEFT JOIN chips c ON c.stock_id=t.stock_id AND c.date=latest.day
     LEFT JOIN financials m ON m.stock_id=t.stock_id AND m.period_type='month' AND m.period=periods.month
-      AND m.published_date <= (now() AT TIME ZONE 'Asia/Taipei')::date
+      AND m.published_date <= ${today}::date
     LEFT JOIN financials q ON q.stock_id=t.stock_id AND q.period_type='quarter' AND q.period=periods.quarter
-      AND q.published_date <= (now() AT TIME ZONE 'Asia/Taipei')::date
+      AND q.published_date <= ${today}::date
     GROUP BY latest.day, periods.month, periods.quarter`;
   const stocks = [
     ["收盤行情", "prices"], ["估值", "valuations"], ["三大法人", "institutional"],

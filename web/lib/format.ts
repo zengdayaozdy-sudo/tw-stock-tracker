@@ -36,6 +36,19 @@ export function todayTaipei(): string {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Taipei" }).format(new Date());
 }
 
+/** 與抓取端的月營收、季報可用日一致。整期缺漏也要顯示應有期別。 */
+export function expectedReportPeriods(day: string) {
+  const [year, month, date] = day.split("-").map(Number);
+  const revenue = new Date(Date.UTC(year, month - (date >= 10 ? 2 : 3), 1)).toISOString().slice(0, 7);
+  const md = day.slice(5);
+  const quarter = md >= "11-14" ? `${year}Q3`
+    : md >= "08-14" ? `${year}Q2`
+    : md >= "05-15" ? `${year}Q1`
+    : md >= "03-31" ? `${year - 1}Q4`
+    : `${year - 1}Q3`;
+  return { revenue, quarter };
+}
+
 export function timeTaipei(d: Date | string | null | undefined): string {
   if (!d) return "—";
   return new Intl.DateTimeFormat("zh-TW", {

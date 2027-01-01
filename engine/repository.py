@@ -31,6 +31,27 @@ CHIP_COLUMNS = (
     "margin_balance", "short_balance", "major_holder_pct", "branches", "sbl_balance",
 )
 
+# 歷史季報同一科目可能沿用不同欄名。補資料時不可用優先讀取的新欄名遮蓋舊值。
+_FINANCIAL_ALIASES = {
+    "IncomeAfterTaxes": ("IncomeAfterTax",),
+    "ContractLiabilitiesCurrent": ("CurrentContractLiabilities", "ContractLiabilities"),
+    "Revenue": ("OperatingRevenue",),
+    "CostOfGoodsSold": ("OperatingCosts",),
+    "Equity": ("TotalEquity",),
+    "Liabilities": ("TotalLiabilities",),
+}
+
+
+def _financial_patch() -> str:
+    # 欄名只取自上述固定清單。SQL 在衝突時檢查當下資料，數值 0 也要保留。
+    keep = []
+    for key, aliases in _FINANCIAL_ALIASES.items():
+        present = " OR ".join(f"financials.metrics->>'{alias}' IS NOT NULL" for alias in aliases)
+        keep.append(f"CASE WHEN {present} THEN '{key}' END")
+    protected = f"array_remove(ARRAY[{', '.join(keep)}], NULL)"
+    return (f"metrics = (EXCLUDED.metrics - {protected}) || jsonb_strip_nulls(financials.metrics), "
+            "published_date = GREATEST(financials.published_date, EXCLUDED.published_date)")
+
 
 def _adapt(value: Any) -> Any:
     if isinstance(value, (dict, list)):
@@ -53,10 +74,7 @@ class Repository:
             updates = ", ".join(f"{c} = COALESCE({table}.{c}, EXCLUDED.{c})" for c in cols)
             if table == "financials":
                 # 同一季可能已有損益表但缺少資產負債表，永不覆蓋已有數值，也不提前可用日。
-                updates = ("metrics = (CASE WHEN financials.metrics->>'IncomeAfterTax' IS NOT NULL "
-                           "THEN EXCLUDED.metrics - 'IncomeAfterTaxes' ELSE EXCLUDED.metrics END) "
-                           "|| jsonb_strip_nulls(financials.metrics), "
-                           "published_date = GREATEST(financials.published_date, EXCLUDED.published_date)")
+                updates = _financial_patch()
         sql = (
             f"INSERT INTO {table} ({', '.join(all_cols)}) VALUES ({', '.join(['%s'] * len(all_cols))}) "
             f"ON CONFLICT ({', '.join(keys)}) DO UPDATE SET "

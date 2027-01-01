@@ -79,7 +79,7 @@ export default async function StatusPage() {
 
       <div style={{ height: 14 }} />
       <div className="grid two">
-        <Panel icon="database" title="自選股與持股" meta="最新交易日或已公布期別">
+        <Panel icon="database" title="自選股與持股" meta="最新交易日或應有期別">
           <div className="table-wrap">
             <table>
               <thead><tr><th>資料</th><th>日期或期別</th><th className="n">涵蓋檔數</th></tr></thead>
@@ -96,7 +96,9 @@ export default async function StatusPage() {
               </tbody>
             </table>
           </div>
-          <p className="panel-body small muted">停牌、尚未公告或不適用信用交易的股票，可能沒有當期數值。</p>
+          <p className="panel-body small muted">
+            行情須有開高低收、成交量與成交金額。估值核對股價淨值比和殖利率。停牌、尚未公告或不適用信用交易時，可能缺少當期數值。
+          </p>
         </Panel>
         <Panel icon="database" title="市場指標" meta="美股採紐約交易日">
           <div className="table-wrap">

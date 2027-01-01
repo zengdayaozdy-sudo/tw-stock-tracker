@@ -182,6 +182,22 @@ def test_financial_alias_preserves_existing_bank_profit(seeded):
         "EPS": 1, "IncomeAfterTax": 85, "TotalAssets": 5000}
 
 
+def test_partial_quarter_preserves_existing_aliases_including_zero(seeded):
+    base = {"stock_id": "2330", "period_type": "quarter", "period": "2026Q3", "published_date": D}
+    old = {"OperatingRevenue": 134, "OperatingCosts": 77, "CurrentContractLiabilities": 0,
+           "TotalEquity": 12, "TotalLiabilities": None}
+    new = {"Revenue": 120, "CostOfGoodsSold": 68, "ContractLiabilitiesCurrent": 77,
+           "Equity": 14, "Liabilities": 31, "EPS": 3}
+    seeded.upsert("financials", [{**base, "metrics": old}])
+    for _ in range(2):
+        seeded.upsert("financials", [{**base, "metrics": new, "published_date": D - timedelta(days=1)}],
+                      missing_only=True)
+    row, = seeded.financials_as_of("2330", D, "quarter")
+    assert row["published_date"] == D
+    assert row["metrics"] == {"OperatingRevenue": 134, "OperatingCosts": 77, "CurrentContractLiabilities": 0,
+                              "TotalEquity": 12, "Liabilities": 31, "EPS": 3}
+
+
 def test_new_watchlist_with_market_prices_still_needs_reports(seeded):
     repo = seeded
     dates = [D - timedelta(days=i * 2) for i in range(240)]

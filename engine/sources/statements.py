@@ -62,6 +62,7 @@ BALANCE = {
     "Equity": ("Equity",),
     "Inventories": ("Inventories",),
     "ContractLiabilitiesCurrent": ("CurrentContractLiabilities", "ContractLiabilitiesCurrent"),
+    "ContractLiabilitiesNoncurrent": ("NoncurrentContractLiabilities", "ContractLiabilitiesNoncurrent"),
     "CurrentAssets": ("CurrentAssets",),
     "CurrentLiabilities": ("CurrentLiabilities",),
     "CashAndCashEquivalents": ("CashAndCashEquivalents",),
@@ -71,6 +72,8 @@ BALANCE = {
 FLOWS = {
     "EPS": ("BasicEarningsLossPerShare",),
     "Revenue": ("Revenue", "OperatingRevenue"),
+    # 金融業損益表 4XXXX 淨收益。須核對完整標籤，避免把其他產業的淨利當成營收。
+    "NetRevenue": ("tifrs-bsci-fh:NetIncomeLoss", "tifrs-bsci-basi:NetIncome"),
     "CostOfGoodsSold": ("OperatingCosts", "CostOfSales"),
     "GrossProfit": ("GrossProfitLossFromOperations", "GrossProfit"),
     "OperatingIncome": ("ProfitLossFromOperatingActivities",),
@@ -117,7 +120,7 @@ def parse_report(body: bytes, sid: str, year: int, q: int) -> Report:
         name = fields.get("name", "")
         if name.startswith("tifrs-SCF:"):
             continue  # 現金流量表起點可能與損益表稅前損益不同
-        tag = name.split(":")[-1]
+        tag = name if name in _TAGS else name.split(":")[-1]
         ctx = fields.get("contextRef")
         if ctx not in values:
             continue

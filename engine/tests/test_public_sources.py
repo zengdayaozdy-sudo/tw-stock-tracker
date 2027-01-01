@@ -65,6 +65,22 @@ def test_rejects_wrong_issuer_period_or_balance(body):
         parse_report(body, "2330", 2025, 3)
 
 
+@pytest.mark.parametrize("tag", ["tifrs-bsci-fh:NetIncomeLoss", "tifrs-bsci-basi:NetIncome"])
+def test_financial_revenue_and_noncurrent_contract_liabilities_are_distinct(tag):
+    body = xbrl() + (
+        f'<ix:nonFraction name="{tag}" contextRef="From20250701To20250930" '
+        'unitRef="TWD" scale="3">550</ix:nonFraction>'
+        '<ix:nonFraction name="other:NetIncome" contextRef="From20250701To20250930" '
+        'unitRef="TWD" scale="3">999</ix:nonFraction>'
+        '<ix:nonFraction name="ifrs-full:NoncurrentContractLiabilities" contextRef="AsOf20250930" '
+        'unitRef="TWD" scale="3">34</ix:nonFraction>'
+    ).encode()
+    metrics = quarter_row(parse_report(body, "2330", 2025, 3))["metrics"]
+    assert metrics["NetRevenue"] == 550_000 and metrics["Revenue"] == 1_234_000
+    assert metrics["IncomeAfterTaxes"] == 123_000
+    assert metrics["ContractLiabilitiesNoncurrent"] == 34_000 and "ContractLiabilitiesCurrent" not in metrics
+
+
 def test_individual_fallback_for_unconsolidated_issuer():
     calls = []
 
