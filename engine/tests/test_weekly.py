@@ -85,3 +85,21 @@ def test_select_uses_prefix_only_and_rejects_unsafe_trials():
     assert choose(rows, OBJ, 0) == 0 and choose(rows, OBJ) == 1
     assert choose(rows[:1], OBJ) is None
     assert stress_results(rows, OBJ) == {"passed": 0, "best_stress": None}
+
+
+def test_size_controls_include_failed_baseline_and_stress(monkeypatch):
+    from types import SimpleNamespace
+
+    from engine.backtest import weekly
+
+    cfg = weekly.load_tune_config()
+    ctx = SimpleNamespace(calendar=pd.bdate_range("2023-01-03", periods=100), frames={"A": 1}, warnings=[])
+    moves = [{}, {weekly.POSITION_LIMIT: 0.06}, {MIN_SCORE: 70}]
+    metric = {"start": "2023-01-03", "end": "2023-05-22", "cagr": 0.05, "max_drawdown": -0.20,
+              "total_return": 0.01, "win_rate": 0.4, "trades": 31, "benchmarks": {}}
+    trials = [{"changes": c, "metrics": metric, "prefix": [metric, metric]} for c in moves]
+    monkeypatch.setattr(weekly, "replay", lambda *a, **kw: (metric, {}))
+    summary = weekly.evaluate_search(ctx, {}, S, cfg, trials)
+    assert summary["best_stress"] is None and "stress" not in trials[2]
+    assert trials[1]["stress"] == metric
+    assert "| 6% | +5.00% | -20.00% | +5.00% | -20.00% | 31 |" in weekly.render(summary)

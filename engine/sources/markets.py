@@ -14,6 +14,8 @@ from engine.sources.official import market_points
 SERIES = ("sox", "tsm_adr", "usd_twd", "foreign_tx_oi", "etf_0050")
 US_SYMBOLS = {"sox": ("SOX", "index"), "tsm_adr": ("TSM", "stocks")}
 NY = ZoneInfo("America/New_York")
+# 0050 分割停牌公告 https://www.twse.com.tw/staticFiles/news/news/tsecnews/8a8216d696b406fc0196ce27c2e90063.pdf
+SUSPENSIONS = {"etf_0050": [(date(2025, 6, 11), date(2025, 6, 17))]}
 
 
 def parse_nasdaq(payload: dict, symbol: str) -> dict[date, float]:
@@ -135,6 +137,8 @@ def missing_points(repo, exchange, series: str, start: date, end: date, warnings
             warnings.append(f"{series} 查無美股收盤價")
     else:
         days = {d for d, _ in repo.series("taiex", start, end)} - existing.keys()
+        for first, last in SUSPENSIONS.get(series, []):
+            days = {d for d in days if not first <= d <= last}
         if not days:
             return []
         if series == "usd_twd":

@@ -180,3 +180,39 @@ def test_exposure_metrics():
     m = exposure_metrics([(_d(2026, 1, 1), 0.0), (_d(2026, 1, 2), 0.5), (_d(2026, 1, 3), 1.0), (_d(2026, 1, 4), 0.5)])
     assert m["avg_exposure"] == 0.5 and m["invested_days"] == 0.75
     assert exposure_metrics([]) == {"avg_exposure": None, "invested_days": None}
+
+
+def test_cached_release_cutoff_reverse_dates_and_daily_valuation(monkeypatch):
+    from engine.backtest import plan
+    from engine.scoring.indicators import fundamental
+
+    stock = frames("1111", 0.001, growth=0.02)
+    cfg = SETTINGS.scoring
+    stock.valuations["pe"] = np.nan
+    stock.valuations.loc[pd.Timestamp("2026-03-05"), "pe"] = 23.4
+    cached = CachedIndicators({"1111": stock}, cfg)
+    calls = []
+
+    def compute(fin, val, day, rules):
+        calls.append(day)
+        return fundamental(fin, val, day, rules)
+
+    monkeypatch.setattr(plan, "fundamental", compute)
+    for day in (4, 5, 9, 10, 11, 4):
+        as_of = date(2026, 3, day)
+        got = cached(stock, as_of, cfg)
+        for key, base in fundamental(stock.financials, stock.valuations, as_of, cfg).items():
+            assert base.extras == got[key].extras
+            pd.testing.assert_series_equal(got[key].history(as_of), base.history(as_of))
+    assert [d.day for d in calls] == [4, 10, 4]
+
+
+def test_signal_history_no_future_nonfinite_or_left_boundary():
+    from engine.scoring.indicators import DAILY, Indicator
+
+    dates = pd.to_datetime(["2024-02-29", "2023-02-28", "2024-02-28", "2024-03-01", "2023-03-01"])
+    ind = Indicator(pd.Series([np.inf, 8.0, 12.0, 100.0, np.nan], index=dates), DAILY)
+    day = date(2024, 2, 29)
+    assert ind.history(day, after=pd.Timestamp("2023-02-28")).tolist() == [12.0]
+    assert ind.current(day, 1) == 12 and ind.current(day, 0) is None
+    assert ind.current(date(2022, 1, 1)) is None

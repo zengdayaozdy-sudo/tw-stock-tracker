@@ -10,6 +10,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -125,9 +126,13 @@ def percentile(values: np.ndarray | list[float], x: float) -> float | None:
     return float(((v < x).sum() + 0.5 * (v == x).sum()) / v.size * 100)
 
 
+@lru_cache(maxsize=128)
+def _start(as_of: date, years: int) -> pd.Timestamp:
+    return pd.Timestamp(as_of) - pd.DateOffset(years=years)
+
+
 def self_percentile(ind: Indicator, as_of: date, cfg: dict) -> float | None:
-    hist = ind.history(as_of)
-    hist = hist[hist.index > pd.Timestamp(as_of) - pd.DateOffset(years=cfg["lookback_years"])]
+    hist = ind.history(as_of, after=_start(as_of, cfg["lookback_years"]))
     if len(hist) < cfg["min_observations"][ind.freq]:
         return None
     return percentile(hist.values, float(hist.iloc[-1]))

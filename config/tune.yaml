@@ -70,6 +70,6 @@ weekly:
   grid:
     scoring.selection.min_total: [60, 65, 70]
     risk.exit.min_score: [40, 45, 50]
-    risk.position.max_position_pct: [0.10, 0.12]
+    risk.position.max_position_pct: [0.06, 0.08, 0.10, 0.12]
     risk.take_profit.trailing_percent: [0.08, 0.10, 0.15]
     risk.exit.breakeven_at: [0.08, null]

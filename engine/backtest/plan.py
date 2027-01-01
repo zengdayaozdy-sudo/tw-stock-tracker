@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any
@@ -18,7 +19,7 @@ from engine.filters.groups import group_strength, weak_group_flags
 from engine.filters.market_light import compute_light
 from engine.filters.rebound import breadth_frame, compute_rebound
 from engine.scoring.finnhub import apply_events
-from engine.scoring.indicators import Indicator, StockFrames, chips, fundamental, technical
+from engine.scoring.indicators import Indicator, StockFrames, chips, fundamental, technical, valuation_at, valuation_bases
 from engine.scoring.model import ScoreResult, score_universe
 from engine.signals.entry import entry_triggers
 from engine.signals.levels import Levels, compute_levels
@@ -51,17 +52,32 @@ class DayPlan:
 
 
 class CachedIndicators:
-    """技術面、籌碼面只依過去資料滾動計算，整段歷史算一次；基本面依當天已公布的財報每天重算。"""
+    """技術及籌碼按日截取，基本面每次有新報表才重算。每日重新判斷估值基準。"""
 
     def __init__(self, frames: dict[str, StockFrames], cfg: dict):
         self.daily: dict[str, dict[str, Indicator]] = {}
+        self.releases: dict[str, list[date]] = {}
+        self.financials: dict[str, tuple[int, dict[str, Indicator]]] = {}
+        self.bases: dict[str, tuple[Indicator, Indicator]] = {}
         for sid, f in frames.items():
             ind = technical(f.prices, cfg, f.benchmark)
             ind.update(chips(f.chips, f.prices, cfg, f.shares, f.pledge))
             self.daily[sid] = ind
+            self.releases[sid] = (sorted(set(pd.to_datetime(f.financials["published_date"]).dropna().dt.date))
+                                  if not f.financials.empty else [])
+            if not f.valuations.empty:
+                self.bases[sid] = valuation_bases(f.valuations)
 
     def __call__(self, stock: StockFrames, as_of: date, cfg: dict) -> dict[str, Indicator]:
-        return {**self.daily[stock.stock_id], **fundamental(stock.financials, stock.valuations, as_of, cfg)}
+        sid = stock.stock_id
+        version = bisect_right(self.releases[sid], as_of)
+        if sid not in self.financials or self.financials[sid][0] != version:
+            # 只保留最近查詢的版本。倒序回播跨過公布日也要失效，避免看到未來資料。
+            self.financials[sid] = (version, fundamental(stock.financials, stock.valuations, as_of, cfg))
+        indicators = {**self.daily[sid], **self.financials[sid][1]}
+        if sid in self.bases:
+            indicators["valuation_position"] = valuation_at(self.bases[sid], as_of, cfg)
+        return indicators
 
 
 class Planner:

@@ -177,6 +177,18 @@ def test_completed_tx_days_need_no_network():
     assert missing_points(repo, None, "foreign_tx_oi", DAY, DAY, []) == []
 
 
+def test_announced_etf_suspension_stays_empty_without_retrying_or_hiding_other_gaps():
+    days = [(date(2025, 6, d), 21000) for d in (11, 12, 13, 16, 17)]
+    repo = SimpleNamespace(series=lambda series, a, b: days if series == "taiex" else [])
+    warnings = []
+    assert not missing_points(repo, None, "etf_0050", days[0][0], days[-1][0], warnings)
+    assert not warnings
+    days.append((date(2025, 6, 18), 21800))
+    ex = SimpleNamespace(raw=lambda *args, **kwargs: {"stat": "未更新"})
+    assert not missing_points(repo, ex, "etf_0050", days[0][0], days[-1][0], warnings)
+    assert "1 個" in warnings[0] and "2025-06-18" in warnings[0]
+
+
 def test_exclude_invalid_sbl_balance_but_keep_valid_issues():
     fields = ["股票代號", "當日餘額", "前日餘額", "當日賣出", "當日還券", "當日調整數額", "當日餘額"]
     payload = otc(fields, ["6488", 1, 45000, 3000, 18000, 1000, 31000])

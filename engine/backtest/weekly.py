@@ -16,7 +16,8 @@ from engine.backtest.tune import Trial, _as_overrides, current_value, load_tune_
 from engine.config import load_settings
 
 MIN_SCORE = "scoring.selection.min_total"
-REPLAY_KEYS = {MIN_SCORE, "risk.exit.min_score", "risk.position.max_position_pct",
+POSITION_LIMIT = "risk.position.max_position_pct"
+REPLAY_KEYS = {MIN_SCORE, "risk.exit.min_score", POSITION_LIMIT,
                "risk.take_profit.trailing_percent", "risk.exit.breakeven_at", "risk.position.risk_per_trade",
                "risk.position.max_holdings", "risk.exit.trailing_activation", "risk.exit.bearish_exit_gain",
                "risk.exit.max_holding_days_no_gain"}
@@ -115,6 +116,8 @@ def evaluate_search(ctx, plans, settings, cfg, rows):
                "objective": objective, "best": best, "folds": [], "trials": rows,
                "feasible": sum(Trial({}, row["metrics"], 0).feasible(objective) for row in rows),
                "stress_slippage": weekly["stress_slippage"], "slippage": settings.backtest["slippage"],
+               "max_holdings": settings.risk["position"]["max_holdings"],
+               "position_limit": current_value(settings, POSITION_LIMIT),
                "capital": settings.backtest["initial_capital"]}
     for i, w in enumerate(windows(ctx.calendar, weekly["folds"])):
         winner = choose(rows, objective, i)
@@ -124,7 +127,8 @@ def evaluate_search(ctx, plans, settings, cfg, rows):
             selected, _ = replay(ctx, plans, settings, rows[winner]["changes"], w)
         summary["folds"].append({"winner": winner, "baseline": base, "selected": selected})
     for i, row in enumerate(rows):
-        if i == 0 or Trial({}, row["metrics"], 0).feasible(objective):
+        # 純部位對照也測試高滑價，便於單獨檢視上限對回撤的影響。
+        if i == 0 or set(row["changes"]) == {POSITION_LIMIT} or Trial({}, row["metrics"], 0).feasible(objective):
             row["stress"], _ = replay(ctx, plans, settings, row["changes"], stress=weekly["stress_slippage"])
     summary.update(stress_results(rows, objective))
     return summary
@@ -172,6 +176,17 @@ def render(summary):
     if robust is not None:
         lines += [row("雙重合格組（原滑價）", trials[robust]["metrics"]),
                   row("雙重合格組（高滑價）", trials[robust]["stress"])]
+    if "position_limit" in summary:
+        limits = [(r["changes"].get(POSITION_LIMIT, summary["position_limit"]), r) for r in trials
+                  if not set(r["changes"]) - {POSITION_LIMIT}]
+        lines += ["", "## 單檔部位上限對照", "",
+                  f"持股上限為 {summary['max_holdings']} 檔，僅改單檔比例。現行為 {summary['position_limit']:.0%}。",
+                  "", "| 單檔上限 | 年化 | 最大回撤 | 高滑價年化 | 高滑價最大回撤 | 平倉筆數 |",
+                  "|---:|---:|---:|---:|---:|---:|"]
+        for limit, trial_row in sorted(limits, key=lambda pair: pair[0]):
+            m, stress = trial_row["metrics"], trial_row["stress"]
+            lines.append(f"| {limit:.0%} | {pct(m['cagr'])} | {pct(m['max_drawdown'])} | "
+                         f"{pct(stress['cagr'])} | {pct(stress['max_drawdown'])} | {m['trades']} |")
     lines += ["", "## 向前驗證", "", "只用每段開始前的淨值及已平倉交易選參數，下一段雙方都從現金開始。"
               "各段重新選參數，檢驗選擇方法。短期以區間報酬為主。", "", *header]
     for n, fold in enumerate(summary["folds"], 1):

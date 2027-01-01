@@ -11,7 +11,9 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 from datetime import date
+from operator import itemgetter
 from typing import Any
 
 import backtrader as bt
@@ -44,7 +46,7 @@ class TwStockCommission(bt.CommInfoBase):
         return fee
 
 
-def build_feed(prices: pd.DataFrame, calendar: pd.DatetimeIndex) -> bt.feeds.PandasData:
+def build_feed(prices: pd.DataFrame, calendar: pd.DatetimeIndex) -> bt.feeds.PandasDirectData:
     """對齊共同交易日曆；停牌或尚未上市的日子以前一日收盤補齊、成交量 0（訊號計畫不會在這些日子產生）。"""
     p = prices[["open", "high", "low", "close", "volume"]].astype(float).reindex(calendar)
     p.loc[p["close"].isna(), "volume"] = 0
@@ -53,7 +55,8 @@ def build_feed(prices: pd.DataFrame, calendar: pd.DatetimeIndex) -> bt.feeds.Pan
         p[col] = p[col].fillna(close)
     p["close"] = close
     p["volume"] = p["volume"].fillna(0)
-    return bt.feeds.PandasData(dataname=p, openinterest=None)
+    # 固定欄序後按列迭代，避免每檔每個交易日逐格查詢 pandas。
+    return bt.feeds.PandasDirectData(dataname=p, datetime=0, open=1, high=2, low=3, close=4, volume=5, openinterest=-1)
 
 
 def _fill_on_trading_day(order, price, ago):
@@ -68,7 +71,7 @@ class PlanStrategy(bt.Strategy):
         ("international", None),
         ("groups_of", None),      # {stock_id: [族群名稱]}：計算族群曝險
         ("allow_odd", True),
-        ("closes", None),         # {stock_id: pd.Series}：實際收盤（不含補齊的日子）
+        ("closes", None),         # 各檔按日期排序的實際收盤（不含補齊的日子）
         ("names", None),
     )
 
@@ -107,9 +110,9 @@ class PlanStrategy(bt.Strategy):
         self._enter(d, plan, risk)
 
     def _closes_since(self, sid: str, start: date, d: date) -> list[tuple[date, float]]:
-        s = self.p.closes[sid]
-        s = s[(s.index >= pd.Timestamp(start)) & (s.index <= pd.Timestamp(d))]
-        return [(t.date(), float(v)) for t, v in s.items()]
+        rows = self.p.closes[sid]
+        by_date = itemgetter(0)
+        return rows[bisect_left(rows, start, key=by_date):bisect_right(rows, d, key=by_date)]
 
     def _check_exits(self, d: date, plan: DayPlan, bearish: bool, risk: dict) -> None:
         for sid, info in list(self.book.items()):
@@ -268,7 +271,9 @@ def simulate(plans: dict[date, DayPlan], prices: dict[str, pd.DataFrame], calend
     closes = {}
     for sid in sorted(prices):
         cerebro.adddata(build_feed(prices[sid], calendar), name=sid)
-        closes[sid] = prices[sid]["close"].astype(float).dropna()
+        close = prices[sid]["close"].dropna().sort_index()
+        close = close.loc[calendar[0]:calendar[-1]]
+        closes[sid] = list(zip(close.index.date, close.astype(float).tolist(), strict=True))
     cerebro.addstrategy(PlanStrategy, plans=plans, risk=risk, groups_of=groups_of,
                         international=settings.scoring.get("finnhub"),
                         allow_odd=bt_cfg.get("allow_odd_lots", True), closes=closes, names=names or {})

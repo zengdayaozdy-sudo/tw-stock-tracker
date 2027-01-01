@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
+from functools import cached_property
 from typing import Any
 
 import numpy as np
@@ -38,17 +39,28 @@ class Indicator:
     freq: str
     extras: dict[str, Any] = field(default_factory=dict)
 
-    def history(self, as_of: date) -> pd.Series:
+    @cached_property
+    def _valid(self) -> pd.Series:
+        # 每個 Indicator 對應一份固定資料。整段回測共用同一份按日期排序的有效觀測。
         s = self.series.replace([np.inf, -np.inf], np.nan).dropna()
-        return s[s.index <= pd.Timestamp(as_of)]
+        return s if s.index.is_monotonic_increasing else s.sort_index(kind="stable")
+
+    def history(self, as_of: date, *, after: pd.Timestamp | None = None) -> pd.Series:
+        s = self._valid
+        if s.empty:
+            return s
+        lo = s.index.searchsorted(after, side="right") if after is not None else 0
+        return s.iloc[lo:s.index.searchsorted(pd.Timestamp(as_of), side="right")]
 
     def current(self, as_of: date, max_stale_days: int | None = None) -> float | None:
-        s = self.history(as_of)
+        s = self._valid
         if s.empty:
             return None
-        if max_stale_days is not None and (pd.Timestamp(as_of) - s.index[-1]).days > max_stale_days:
+        as_of = pd.Timestamp(as_of)
+        i = s.index.searchsorted(as_of, side="right") - 1
+        if i < 0 or (max_stale_days is not None and (as_of - s.index[i]).days > max_stale_days):
             return None
-        return float(s.iloc[-1])
+        return float(s.iat[i])
 
 
 def _empty(freq: str) -> Indicator:
@@ -219,6 +231,17 @@ def _growth(cur: float | None, prev: float | None) -> float | None:
     return (cur - prev) / abs(prev)
 
 
+def valuation_bases(valuations: pd.DataFrame) -> tuple[Indicator, Indicator]:
+    v = valuations.sort_index()
+    return (Indicator(v["pe"].where(v["pe"] > 0), DAILY, {"basis": "本益比"}),
+            Indicator(v["pb"].where(v["pb"] > 0), DAILY, {"basis": "股價淨值比"}))
+
+
+def valuation_at(bases: tuple[Indicator, Indicator], as_of: date, cfg: dict) -> Indicator:
+    pe, pb = bases
+    return pe if pe.current(as_of, cfg["max_stale_days"][DAILY]) is not None else pb
+
+
 def fundamental(financials: pd.DataFrame, valuations: pd.DataFrame, as_of: date, cfg: dict) -> dict[str, Indicator]:
     out: dict[str, Indicator] = {
         k: _empty(QUARTERLY) for k in ("eps_growth", "margin_trend", "roe", "balance_sheet",
@@ -351,11 +374,9 @@ def fundamental(financials: pd.DataFrame, valuations: pd.DataFrame, as_of: date,
         out["peg"] = _empty(DAILY)
     else:
         v = valuations.sort_index()
-        pe = v["pe"].where(v["pe"] > 0)
-        val = Indicator(pe, DAILY, {"basis": "本益比"})
-        if val.current(as_of, cfg["max_stale_days"][DAILY]) is None:
-            val = Indicator(v["pb"].where(v["pb"] > 0), DAILY, {"basis": "股價淨值比"})
-        out["valuation_position"] = val
+        bases = valuation_bases(v)
+        pe = bases[0].series
+        out["valuation_position"] = valuation_at(bases, as_of, cfg)
         out["dividend"] = Indicator(v["dividend_yield"], DAILY)
         # 本益成長比：本益比 ÷ 近四季 EPS 年增率（%）；成長為負或太小時不計
         if ttm_growth.empty:
