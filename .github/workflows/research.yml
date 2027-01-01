@@ -28,13 +28,14 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -e ".[backtest]"
-      - name: 唯讀回測（不改正式參數）
+      - name: 回測並記錄統計摘要（不改正式參數）
         env:
           TZ: Asia/Taipei
           PLAN: ${{ vars.PLAN || 'free' }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-        run: python -m engine.backtest.weekly
+        run: python -m engine.backtest.weekly --record
       - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && hashFiles('reports/weekly.md', 'reports/weekly.json') != '' }}
         with:
           name: weekly-research
           path: |

@@ -195,3 +195,32 @@ def test_deep_stress_checks_every_eligible_candidate_before_ranking(monkeypatch)
     ctx.stop = date(2023, 12, 30)
     with pytest.raises(BacktestError, match="四季"):
         weekly.deep_stress(ctx, {}, S, summary, [])
+
+
+@pytest.mark.parametrize("winner", [None, 0, 2])
+def test_weekly_summary_keeps_only_aggregates(winner):
+    import json
+
+    from engine.backtest.weekly import POSITION_LIMIT, status_detail
+
+    metrics = dict(start="2023-01-03", end="2025-12-31", cagr=0.1, max_drawdown=-0.08, total_return=0.4,
+                   trades=43, by_trigger={"sensitive": "private"})
+    rows = [{"metrics": metrics, "stress": metrics, "changes": {POSITION_LIMIT: weight, MIN_SCORE: 65}}
+            for weight in [0.12, 0.1, 0.08]]
+    stability = [dict(trial=i, slippage=0.005, lowest_return=-0.03, worst_drawdown=-0.16, breaches=1,
+                      name="private", windows=["private", "private"]) for i in range(3)]
+    detail = status_detail(dict(trials=rows, slippage=0.001, stress_slippage=0.003, objective=OBJ, days=724,
+                                max_holdings=10, position_limit=0.12, universe=100, best_stress=winner,
+                                passed=int(winner is not None), warnings=["private"], capital=1234567,
+                                fingerprint="abcde0123456789f", stability=stability,
+                                folds=[dict(winner=0, baseline=metrics, selected=metrics)]))
+    assert "private" not in json.dumps(detail) and "capital" not in detail
+    assert detail["folds"][0]["winner"] == 0
+    assert detail["baseline"]["trial"] == 0
+    if winner is None:
+        assert detail["candidate"] is None
+    else:
+        assert detail["candidate"]["trial"] == winner
+        assert detail["candidate"]["limit"] == rows[winner]["changes"][POSITION_LIMIT]
+    assert [r["trial"] for r in detail["stability"]] == ([0, 2] if winner == 2 else [0])
+    assert detail["stability"][0]["periods"] == 2

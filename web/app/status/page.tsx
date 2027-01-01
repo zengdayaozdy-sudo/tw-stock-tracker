@@ -2,11 +2,13 @@ import { Panel } from "@/components/ui";
 import { timeTaipei, todayTaipei } from "@/lib/format";
 import { jobsRecent, lastHeartbeat, latestJobAny, sourceCoverage } from "@/lib/queries";
 import { requireSession } from "@/lib/session";
+import { weeklyReport } from "@/lib/weekly-research";
+import { WeeklyResearch } from "./WeeklyResearch";
 
 const JOB_LABELS: Record<string, string> = {
   fetch: "資料抓取", liquidity: "流動性", news: "消息面", score: "評分", filters: "濾網", signals: "買進訊號",
   holdings: "持股檢查", notify: "LINE 報告", alert: "系統警告", backfill: "歷史回補", intraday_alert: "盤中停損提醒",
-  holders: "集保股權分散",
+  holders: "集保股權分散", weekly_research: "每週回測",
 };
 const STATUS_TAG: Record<string, string> = { success: "ok", failed: "block", skipped: "", running: "warn" };
 const STATUS_LABELS: Record<string, string> = { success: "成功", failed: "失敗", skipped: "略過", running: "執行中" };
@@ -14,6 +16,10 @@ const STATUS_LABELS: Record<string, string> = { success: "成功", failed: "失�
 function summary(job: string, d: Record<string, any>): string { // eslint-disable-line @typescript-eslint/no-explicit-any
   if (d.error) return String(d.error).slice(0, 120);
   switch (job) {
+    case "weekly_research": {
+      const r = weeklyReport(d);
+      return r ? `${r.days} 個交易日，${r.trials} 組中有 ${r.passed} 組通過兩種滑價測試` : "無法讀取摘要";
+    }
     case "fetch":
       return d.counts ? `股價 ${d.counts.prices ?? 0}、財報 ${d.counts.financials ?? 0}、補入外資持股 ${d.counts.shareholding ?? 0} 筆` : "";
     case "holders":
@@ -41,11 +47,12 @@ function summary(job: string, d: Record<string, any>): string { // eslint-disabl
 export default async function StatusPage() {
   await requireSession();
   const today = todayTaipei();
-  const [jobs, coverage, heartbeat, fetchToday] = await Promise.all([
+  const [jobs, coverage, heartbeat, fetchToday, research] = await Promise.all([
     jobsRecent(14),
     sourceCoverage(),
     lastHeartbeat("monitor_heartbeat"),
     latestJobAny("fetch"),
+    latestJobAny("weekly_research"),
   ]);
   const quality = fetchToday?.detail?.quality;
 
@@ -134,6 +141,8 @@ export default async function StatusPage() {
         </Panel>
       </div>
 
+      <div style={{ height: 14 }} />
+      <WeeklyResearch entry={research} today={today} />
       <div style={{ height: 14 }} />
       <Panel icon="list" title="排程紀錄" meta={`${jobs.length} 筆`}>
         <div className="table-wrap">

@@ -5,9 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 from dataclasses import replace
+from datetime import datetime
 from itertools import product
 from pathlib import Path
 from statistics import median
+from zoneinfo import ZoneInfo
 
 from engine.adjust import adjust_points
 from engine.backtest.plan import Planner
@@ -331,10 +333,57 @@ def save(summary, out):
     (out / "weekly.md").write_text(render(summary), encoding="utf-8")
 
 
-def main(*, all_stress=False):
+def status_detail(summary):
+    """供登入後的系統狀態頁使用。只摘錄彙總數字，絕不附原始行情、交易或警告內容。"""
+    trials = summary["trials"]
+    best = summary["best_stress"]
+    reference = trials[0]["metrics"]
+
+    def run(index):
+        trial_row = trials[index]
+        return {
+            "trial": index,
+            "limit": trial_row["changes"].get(POSITION_LIMIT, summary["position_limit"]),
+            **{key: {k: trial_row[key][k] for k in ("cagr", "max_drawdown", "trades")}
+               for key in ("metrics", "stress")},
+        }
+
+    def fold(row):
+        return {
+            "winner": row["winner"],
+            "start": row["baseline"]["start"], "end": row["baseline"]["end"],
+            **{key: {k: row[key][k] for k in ("total_return", "max_drawdown")} for key in ("baseline", "selected")},
+        }
+
+    return {
+        "version": 1, "start": reference["start"], "end": reference["end"],
+        "trials": len(trials), "baseline": run(0), "candidate": run(best) if best is not None else None,
+        "max_drawdown": summary["objective"]["max_drawdown"], "min_trades": summary["objective"]["min_trades"],
+        **{key: summary[key] for key in ("universe", "days", "slippage", "stress_slippage", "max_holdings",
+                                         "passed", "fingerprint")},
+        "folds": [fold(row) for row in summary["folds"]],
+        "stability": [
+            {"periods": len(row["windows"]), **{k: row[k] for k in (
+                "trial", "slippage", "lowest_return", "worst_drawdown", "breaches")}}
+            for row in summary["stability"] if row["trial"] in (0, best)
+        ],
+    }
+
+
+def record_completed(conn, summary, started_at):
+    detail = json.dumps(status_detail(summary), allow_nan=False)
+    conn.execute(
+        "INSERT INTO job_logs (job, run_date, status, detail, started_at, finished_at) "
+        "VALUES ('weekly_research', %s, 'success', %s::jsonb, %s, now())",
+        (started_at.astimezone(ZoneInfo("Asia/Taipei")).date(), detail, started_at),
+    )
+
+
+def main(*, all_stress=False, record=False):
     from engine.db import connect
     from engine.repository import Repository
 
+    started_at = datetime.now(ZoneInfo("Asia/Taipei"))
     settings, cfg = load_settings(), load_tune_config()
     with connect() as conn:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -362,9 +411,14 @@ def main(*, all_stress=False):
         summary["deep_stress"] = deep_stress(ctx, plans, settings, summary, extra)
     summary["fingerprint"] = fingerprint(settings, ctx)
     save(summary, Path("reports"))
+    if record:
+        with connect() as conn:
+            record_completed(conn, summary, started_at)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--all-stress", action="store_true", help="額外檢查所有雙重合格組的滑價與分季回撤")
-    main(all_stress=parser.parse_args().all_stress)
+    parser.add_argument("--record", action="store_true", help="報告產生後將統計摘要留在系統狀態頁")
+    args = parser.parse_args()
+    main(all_stress=args.all_stress, record=args.record)

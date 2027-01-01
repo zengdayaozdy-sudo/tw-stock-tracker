@@ -102,3 +102,17 @@ def test_weekly_read_only_uses_only_tuning_interval(repo, monkeypatch, tmp_path)
     assert result["trials"][0]["metrics"]["end"] < "2026-08-07"
     assert "review" not in result
     assert repo.conn.execute("SELECT count(*) FROM backtest_runs").fetchone()[0] == 0
+    assert repo.conn.execute("SELECT count(*) FROM job_logs WHERE job='weekly_research'").fetchone()[0] == 0
+
+    weekly.main(record=True)
+    logs = repo.conn.execute(
+        "SELECT run_date, status, detail, started_at, finished_at FROM job_logs WHERE job='weekly_research'"
+    ).fetchall()
+    assert len(logs) == 1
+    day, status, detail, start, finish = logs[0]
+    from zoneinfo import ZoneInfo
+
+    assert day == start.astimezone(ZoneInfo("Asia/Taipei")).date() and status == "success" and finish >= start
+    assert detail == weekly.status_detail(result)
+    assert detail["trials"] == 2 and detail["stability"] == []
+    assert repo.conn.execute("SELECT count(*) FROM backtest_runs").fetchone()[0] == 0

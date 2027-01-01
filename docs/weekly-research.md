@@ -2,9 +2,13 @@
 
 ## 回測怎麼跑
 
-Make 觸發「每週維護」且 main 執行成功後，GitHub Actions 會啟動「每週回測與向前驗證」。也能在 [Actions](https://github.com/zengdayaozdy-sudo/tw-stock-tracker/actions/workflows/research.yml) 手動啟動。排程獨立執行，只讀 Neon，不抓外部行情、不變更正式評分或交易參數。
+Make 觸發「每週維護」且 main 執行成功後，GitHub Actions 會啟動「每週回測與向前驗證」。也能在 [Actions](https://github.com/zengdayaozdy-sudo/tw-stock-tracker/actions/workflows/research.yml) 手動啟動。回測以唯讀交易從 Neon 取得同一時間點的輸入。全程使用既有資料，不抓外部行情、不變更正式評分或交易參數。
 
-本機設定好 DATABASE_URL 後執行以下指令。
+雲端執行時加上 `--record`。兩份報告都產生後，另開連線在 `job_logs` 新增一筆 `weekly_research` 成功紀錄。只保留彙總數字、報告版本、調參區間及輸入指紋，沒有單筆交易、股票代號或外部憑證。產生報告失敗時，上一份成功摘要繼續顯示。超過十天未更新會提示。詳細錯誤請到 GitHub Actions 查看。
+
+登入 APP 的「系統狀態」，即可比較現行與候選規則。候選組從一般及高滑價都符合回撤及交易筆數限制的組合中，按一般滑價年化報酬選出。展開「向前驗證與分季回撤」可檢查逐段結果及分季重播的風險。每段向前驗證都會重新選組，選出的參數可能不同。
+
+本機設定好 DATABASE_URL 後執行以下指令。預設只讀取資料庫並在本機產生報告。
 
 ```bash
 python -m engine.backtest.weekly
