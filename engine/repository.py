@@ -593,14 +593,15 @@ class Repository:
         """as_of 當天（含）以前最近一天的短線、中長線分數。"""
         with self.conn.cursor() as cur:
             cur.execute(
-                "SELECT DISTINCT ON (horizon) horizon, date, total, fundamental, technical, chips, status FROM scores "
+                "SELECT DISTINCT ON (horizon) horizon, date, total, fundamental, technical, chips, status, "
+                "breakdown->'finnhub' FROM scores "
                 "WHERE stock_id = %s AND date <= %s ORDER BY horizon, date DESC",
                 (stock_id, as_of),
             )
             return {
                 h: {"date": d.isoformat(), "total": _f(t), "fundamental": _f(f), "technical": _f(te), "chips": _f(c),
-                    "status": st}
-                for h, d, t, f, te, c, st in cur.fetchall()
+                    "status": st, **({"finnhub": events} if events else {})}
+                for h, d, t, f, te, c, st, events in cur.fetchall()
             }
 
     def latest_signal(self, stock_id: str, side: str, start: date, end: date) -> dict | None:

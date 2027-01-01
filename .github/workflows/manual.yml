@@ -14,6 +14,7 @@ on:
           - news
           - fetch
           - score
+          - finnhub-check
           - filters
           - summary
           - companies
@@ -62,10 +63,18 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e ".[backtest,claude]"
+      - name: 檢查國際事件來源（不寫入資料庫）
+        if: inputs.command == 'finnhub-check'
+        env:
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+        run: python -m engine.scoring.finnhub
       - name: 套用資料庫結構
+        if: inputs.command != 'finnhub-check'
         run: python -m engine.cli migrate
       - name: 執行
+        if: inputs.command != 'finnhub-check'
         env:
+          FINNHUB_API_KEY: ${{ inputs.command == 'score' && secrets.FINNHUB_API_KEY || '' }}
           CMD: ${{ inputs.command }}
           ARGS: ${{ inputs.args }}
         run: |

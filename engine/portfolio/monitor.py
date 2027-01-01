@@ -21,6 +21,7 @@ EXIT_LABELS = {
     "score_drop": "分數跌出門檻",
     "stale": "持有過久未上漲",
     "news": "消息面重大利空",
+    "finnhub": "海外財報與消息轉弱",
     "bearish_exit": "大盤偏空減碼",
 }
 
@@ -58,7 +59,7 @@ def effective_stop(h: dict, bearish: bool, cfg: dict) -> float | None:
 
 
 def check_holding(h: dict, closes: list[tuple[date, float]], scores: dict[str, dict], news: list[str], as_of: date,
-                  bearish: bool, risk: dict) -> dict[str, Any] | None:
+                  bearish: bool, risk: dict, international: dict | None = None) -> dict[str, Any] | None:
     """回傳賣出提醒（沒有觸發時為 None）。closes：開倉日以來的 (日期, 收盤)。"""
     hist = [(d, c) for d, c in closes if h["opened_date"] <= d <= as_of]
     if not hist or hist[-1][0] != as_of:
@@ -81,12 +82,27 @@ def check_holding(h: dict, closes: list[tuple[date, float]], scores: dict[str, d
         hits["take_profit"] = f"收盤 {close:g} 達停利目標 {h['take_profit']:g}，可分批獲利或改用移動停利"
 
     held_days = len(hist) - 1  # 開倉後經過的交易日數
-    totals = [s["total"] for s in scores.values() if s.get("total") is not None and s.get("date") == as_of.isoformat()]
+    current = [s for s in scores.values() if s.get("total") is not None and s.get("date") == as_of.isoformat()]
+    # 未公告只影響進場，出場比較時不計入等待財報的扣分。
+    totals = [s.get("finnhub", {}).get("exit_total", s["total"]) for s in current]
+    events = next((s["finnhub"]["events"] for s in current if s.get("finnhub")), [])
+    evidence = [e for e in events if e["type"] != "pending"]
     # 剛進場的幾天分數本來就在門檻附近，太早用分數出場會頻繁進出；停損與移動停利不受影響
     if totals and max(totals) < ex["min_score"] and held_days >= ex.get("score_drop_min_days", 0):
-        hits["score_drop"] = f"短線／中長線分數最高 {max(totals):.0f}，低於 {ex['min_score']}"
+        hits["score_drop"] = f"出場評分最高 {max(totals):g}，低於 {ex['min_score']}"
+
+        if evidence:
+            hits["score_drop"] += "（國際事件：" + "、".join(e["reason"] for e in evidence) + "）"
 
     gain = close / h["avg_cost"] - 1
+    limit = (international or {}).get("sell_on_double_negative_max_gain")
+    if limit is not None and gain <= limit:
+        negatives = [e for e in evidence if e["direct"] and e["sign"] < 0]
+        for e in negatives:
+            if e["type"] == "earnings":
+                story = next((n for n in negatives if n["type"] == "news" and n["symbol"] == e["symbol"]), None)
+                if story:
+                    hits["finnhub"] = f"{e['reason']}、{story['reason']}，持股報酬 {gain:+.1%}，評估減碼"
     # 大盤轉偏空：報酬不到門檻的持股先出場，降低整體回撤（null＝停用）
     bx = ex.get("bearish_exit_gain")
     if bearish and bx is not None and gain <= bx and "stop_loss" not in hits:
@@ -124,7 +140,8 @@ def run_holdings(settings: Settings, repo: Repository, as_of: date) -> dict[str,
         adj_h, events = adjust_holding(h, adjustments.get(h["stock_id"]), as_of)
         if events:
             closes = adjust_points(closes, events)
-        result = check_holding(adj_h, closes, scores, news.get(h["stock_id"], []), as_of, bearish, settings.risk)
+        result = check_holding(adj_h, closes, scores, news.get(h["stock_id"], []), as_of, bearish,
+                               settings.risk, settings.scoring.get("finnhub"))
         if result is None:
             missing.append(h["stock_id"])
             continue

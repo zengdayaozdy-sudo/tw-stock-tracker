@@ -103,3 +103,35 @@ params:
   rs_skip_days: 20                  # 排除最近一個月
   trust_holding_days: 60            # 投信累計買超天數
   sbl_change_days: 5                # 借券賣出餘額變化天數
+
+# 國際事件加減分。關聯是人工設定的觀察假設，不代表已確認的供應商或營收占比。
+finnhub:
+  enabled: true
+  lookback_hours: 72
+  results_days: 3               # 美東日曆日，含今天
+  pending_days: 1               # 美東今天和明天
+  surprise: 0.05                # 實際值與預估值差距達 5% 才計入
+  direct_weight: 1.0
+  related_weight: 0.5
+  points:
+    short: {news: 2, earnings: 3, pending: 1, cap: 5}
+    long: {news: 1, earnings: 2, pending: 0, cap: 3}
+  block_direct_pending: true
+  block_direct_miss: true
+  sell_on_double_negative_max_gain: 0.0  # 本身財報低於預期＋負面消息，且未獲利才另發提醒
+  links:
+    TSM: {name: 台積電, aliases: [TSMC, TSM, Taiwan Semiconductor], direct: ["2330"], related: ["3131", "3583", "6196"]}
+    UMC: {name: 聯電, aliases: [UMC, United Microelectronics], direct: ["2303"]}
+    ASX: {name: 日月光投控, aliases: [ASE Technology, ASE Holdings], direct: ["3711"]}
+    NVDA: {name: 輝達, aliases: [Nvidia, NVDA], related: ["2330", "2317", "2382", "3231", "6669", "3017", "3324", "3653"]}
+    AMD: {name: 超微, aliases: [AMD, Advanced Micro Devices], related: ["2330", "2382", "3231", "6669"]}
+    AAPL: {name: 蘋果, aliases: [Apple, AAPL], related: ["2330", "2317", "4938", "3406"]}
+    MU: {name: 美光, aliases: [Micron], related: ["2408", "2344", "2337", "3260", "8299"]}
+    AVGO: {name: 博通, aliases: [Broadcom, AVGO], related: ["2330", "2345", "3081", "3163", "4979"]}
+  # 僅採明確、已發生的公司事件。排除問句、推測、否定、多家公司混合及重述盈餘驚喜。
+  uncertain: '\b(no|not|denies|denied|may|might|could|would|if|rumor|rumors|likely|expected to|analysts?|reportedly|plans to)\b|\?'
+  news_rules:
+    - {pattern: '\b(raises|lifts|boosts|raised|lifted) (?:its )?(?:(?:annual|quarterly|full.year|revenue|sales|profit) ){0,3}(?:guidance|forecast|outlook)\b', label: 上調財測, sign: 1}
+    - {pattern: '\b(cuts|lowers|slashes|trims|cut|lowered|slashed) (?:its )?(?:(?:annual|quarterly|full.year|revenue|sales|profit) ){0,3}(?:guidance|forecast|outlook)\b', label: 下調財測, sign: -1}
+    - {pattern: '\b(wins|secures|lands) (?:a |an )?(?:new |major |large )*(?:deal|contract|order)\b', label: 取得訂單或合約, sign: 1}
+    - {pattern: '\b(halts|suspends|stops|halted|suspended) (?:chip |factory |plant )?(production|operations)\b', label: 暫停生產或營運, sign: -1}

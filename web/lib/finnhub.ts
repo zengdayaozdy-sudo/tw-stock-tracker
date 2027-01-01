@@ -1,5 +1,6 @@
 import "server-only";
 import { z } from "zod";
+import { chineseNews, describeEarnings } from "./finnhub-zh";
 
 export const usSymbol = z.string().trim().toUpperCase().regex(/^[A-Z]{1,6}([.-][A-Z])?$/, "請輸入美股代號，例如 TSM、BRK.B");
 
@@ -79,7 +80,7 @@ async function load(path: string, minutes: number): Promise<Result<unknown[]>> {
   return response;
 }
 
-export async function marketNews(symbol?: string) {
+export async function marketNews(symbol?: string, limit = 10) {
   const path = symbol
     ? `company-news?symbol=${encodeURIComponent(symbol)}&from=${marketDate(-6)}&to=${marketDate()}`
     : "news?category=general";
@@ -97,7 +98,7 @@ export async function marketNews(symbol?: string) {
     return true;
   });
   if (result.data.length && !data.length) return { ok: false as const, error: "Finnhub 新聞格式異常" };
-  return { ok: true as const, data };
+  return { ok: true as const, data: await chineseNews(data.slice(0, limit)) };
 }
 
 export async function earningsCalendar(symbol?: string, days = 7) {
@@ -116,5 +117,5 @@ export async function earningsCalendar(symbol?: string, days = 7) {
   if (result.data.length && !data.length) return { ok: false as const, error: "Finnhub 財報格式異常" };
   const events = data.filter((r) => r.date >= from && r.date <= to && (!symbol || symbol === r.symbol))
     .sort((a, b) => a.date.localeCompare(b.date) || a.symbol.localeCompare(b.symbol));
-  return { ok: true as const, from, to, data: events };
+  return { ok: true as const, from, to, data: events.map(describeEarnings) };
 }

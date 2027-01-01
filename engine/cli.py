@@ -460,6 +460,7 @@ def cmd_score(args) -> None:
     from engine.joblog import job_run
     from engine.pipeline import universe
     from engine.repository import Repository
+    from engine.scoring.finnhub import score_events
     from engine.scoring.loader import load_frames, load_groups, save_scores
     from engine.scoring.model import reasons, score_universe
 
@@ -471,6 +472,9 @@ def cmd_score(args) -> None:
         ids = universe(settings, repo)
         frames = load_frames(repo, ids, as_of, settings.scoring["lookback_years"])
         results = score_universe(settings, frames, load_groups(repo), as_of)
+        events = score_events(repo, results, settings.scoring.get("finnhub", {}), as_of)
+        run.note(finnhub=events)
+        print("國際事件：", events)
         n = save_scores(repo, results)
         ok = [r for r in results if r.status == "ok"]
         run.note(scored=len(ok), insufficient=len(results) - len(ok), rows=n)
@@ -1066,7 +1070,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--date")
     p.set_defaults(func=cmd_probe_mops)
 
-    p = sub.add_parser("score", help="三面向評分")
+    p = sub.add_parser("score", help="三面向評分與國際事件調整")
     p.add_argument("--date")
     p.set_defaults(func=cmd_score)
 

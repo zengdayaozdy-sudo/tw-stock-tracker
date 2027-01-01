@@ -88,7 +88,9 @@ jobs:
       - name: 消息面排雷
         if: steps.day.outputs.open == 'true'
         run: python -m engine.cli news $DATE_ARG
-      - name: 三面向評分
+      - name: 三面向評分與國際事件調整
+        env:
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
         if: steps.day.outputs.open == 'true'
         run: python -m engine.cli score $DATE_ARG
       - name: 大盤燈號、族群強弱、事件行事曆

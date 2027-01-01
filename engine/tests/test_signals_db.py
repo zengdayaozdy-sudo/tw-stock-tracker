@@ -155,3 +155,17 @@ def test_rebound_none_keeps_block(repo):
     repo.conn.commit()
     result = run_signals(load_settings("free"), repo, AS_OF)
     assert result["regime"] == "blocked" and result["signals"] == []
+
+
+def test_finnhub_buy_guard_and_chinese_reason(repo):
+    _job(repo.conn)
+    with repo.conn.cursor() as cur:
+        for sid, block in [("2330", ["台積電預計公布財報"]), ("2303", [])]:
+            effect = {"block": block, "delta": 2, "events": [{"reason": "同公司・聯電上調財測"}]}
+            cur.execute("UPDATE scores SET breakdown = breakdown || %s::jsonb WHERE stock_id = %s",
+                        (json.dumps({"finnhub": effect}), sid))
+    result = run_signals(load_settings("free"), repo, AS_OF)
+    assert [s["stock_id"] for s in result["signals"]] == ["2303"]
+    assert "聯電上調財測" in result["signals"][0]["reason"]
+    blocked = next(x for x in result["blocked"] if x["stock_id"] == "2330")
+    assert "暫緩買進" in blocked["reasons"][0] and "entry_low" not in blocked

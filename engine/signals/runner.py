@@ -77,6 +77,13 @@ def run_signals(settings: Settings, repo: Repository, as_of: date, force: bool =
     groups = load_groups(repo)
     scores = repo.score_rows(as_of, ids)
     top_percent = settings.enabled("top_percent_list")
+    # 財報風險只限制新買進，不當作個股重大利空或停損。
+    event_blocks = {}
+    for (sid, _), row in scores.items():
+        block = row["breakdown"].get("finnhub", {}).get("block")
+        if block and sid not in event_blocks:
+            event_blocks[sid] = [f"國際事件暫緩買進：{s}" for s in block]
+            flags.setdefault(sid, {"exclude": [], "block": [], "warn": []})["block"].extend(event_blocks[sid])
 
     selected: dict[str, dict[str, list[str]]] = {}
     for h in HORIZON_LABELS:
@@ -116,7 +123,7 @@ def run_signals(settings: Settings, repo: Repository, as_of: date, force: bool =
         if fl["exclude"] or fl["block"]:
             item = {"stock_id": sid, "name": names.get(sid), "triggers": trigger_text(triggers),
                     "reasons": fl["exclude"] + fl["block"]}
-            if not fl["exclude"]:  # 只被大盤或族群擋下：附上參考價位，條件成立時可直接使用
+            if not fl["exclude"] and sid not in event_blocks:  # 只被大盤或族群擋下：附上參考價位，條件成立時可直接使用
                 lv = compute_levels(f.prices, f.valuations, as_of, risk, bearish=regime["tighten_stop"])
                 if lv is not None:
                     sz = _watch_size(sid, lv.entry_high, lv.stop_loss)
@@ -142,6 +149,11 @@ def run_signals(settings: Settings, repo: Repository, as_of: date, force: bool =
                 text = f"{regime['label']}（部位 ×{regime['size_factor']:g}）｜" + text
             if why:
                 text += f"；高分理由：{'、'.join(why)}"
+            event = score["breakdown"].get("finnhub")
+            notes = []
+            if event:
+                notes = [f"國際事件 {event['delta']:+g} 分：" + "、".join(e["reason"] for e in event["events"])]
+                text += "；" + notes[0]
             signals.append({
                 "stock_id": sid,
                 "date": as_of,
@@ -171,11 +183,12 @@ def run_signals(settings: Settings, repo: Repository, as_of: date, force: bool =
                     "size_factor": regime["size_factor"],
                     "rebound": rebound.get("state"),
                     # 大盤反彈模式的提示已由 regime 欄位表示，不在每檔重複
-                    "warnings": [w for w in fl["warn"] if not w.startswith("大盤偏空")],
+                    "warnings": notes + [w for w in fl["warn"] if not w.startswith("大盤偏空")],
                     "forced": not ok,
                 },
             })
 
+    setup_ids = [sid for sid in setup_ids if sid not in event_blocks]
     setups = _setups(setup_ids, frames, flags, scores, names, as_of, setup_cfg, risk, _watch_size,
                      watch_factor, {s["stock_id"] for s in signals})
 

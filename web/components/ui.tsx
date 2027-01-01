@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Icon, type IconName } from "./Icon";
-import { HORIZON_LABELS, num, pct, tone } from "@/lib/format";
+import { HORIZON_LABELS, num, pct, timeTaipei, tone } from "@/lib/format";
 import type { ScoreRow, Signal } from "@/lib/queries";
 
 export function Panel({
@@ -247,8 +247,28 @@ export function ScoreBreakdown({ score }: { score: ScoreRow & { date?: string } 
   if (score.status === "insufficient_data")
     return <p className="empty">資料不足未評分：{score.breakdown?.reason ?? ""}</p>;
   const items: Indicator[] = score.breakdown?.indicators ?? [];
+  const adjustment: {
+    base: number; delta: number; observed: string; block: string[];
+    events: { reason: string; points: number; url?: string; time?: number }[];
+  } | undefined = score.breakdown?.finnhub;
   return (
     <div className="table-wrap">
+      {adjustment && (
+        <div className="panel-body">
+          <strong>國際事件</strong> · 原分 {num(adjustment.base, 2)} 分
+          <span className={tone(adjustment.delta)}> {adjustment.delta > 0 ? "+" : ""}{num(adjustment.delta, 2)} 分</span>
+          <span> → {num(score.total, 2)} 分</span>
+          <div className="small muted">資料截至台灣時間 {timeTaipei(adjustment.observed)}，合計依加減分上限調整。</div>
+          {adjustment.events.map((event, i) => (
+            <div className="small" key={i}>
+              <span className={tone(event.points)}>{event.points > 0 ? "+" : ""}{event.points} 分</span> · {event.reason}
+              {event.time && <> · {timeTaipei(new Date(event.time * 1000))}</>}
+              {event.url?.startsWith("https://") && <> · <a href={event.url} target="_blank" rel="noopener noreferrer">新聞原文</a></>}
+            </div>
+          ))}
+          {adjustment.block.length > 0 && <p className="small">暫緩買進，原因為{adjustment.block.join("、")}。</p>}
+        </div>
+      )}
       <table>
         <thead>
           <tr>
