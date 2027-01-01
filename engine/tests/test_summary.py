@@ -11,7 +11,7 @@ import pytest
 from engine.config import load_settings
 from engine.summary import facts as F
 from engine.summary.narrative import WriterError, clean, rule_narrative, write_narrative
-from engine.summary.plan import build_plan, holding_actions, key_levels, posture
+from engine.summary.plan import build_plan, entry_candidates, holding_actions, key_levels, posture
 from engine.summary.reasons import build_reasons
 from engine.summary.render import plan_block, summary_block
 
@@ -238,6 +238,15 @@ def test_holding_actions_priority():
     assert out[0]["action"].startswith("已跌破停損") and out[0]["stop_loss"] == 559
     assert out[1]["level"] == "watch" and "接近停損 2,290" in out[1]["action"]
     assert out[2]["level"] == "hold"
+
+
+@pytest.mark.parametrize(("lots", "odd", "suffix"), [(1, 0, "，建議 1 張"), (0, 221, "，建議零股 221 股"), (0, 0, "")])
+def test_entry_quantity(lots, odd, suffix):
+    signal = {"stock_id": "2379", "stop_loss": 863, "suggested_lots": lots,
+              "detail": {"sizing": {"odd_shares": odd}}}
+    entry, = entry_candidates([signal], [], [])
+    assert (entry["lots"], entry["odd_shares"]) == (lots, odd)
+    assert entry["action"].endswith("停損 863" + suffix)
 
 
 def test_plan_and_render():

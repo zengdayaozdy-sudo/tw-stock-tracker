@@ -2,7 +2,7 @@ import Link from "next/link";
 import { DivBar } from "@/components/DivBar";
 import { Updated } from "@/components/Updated";
 import { Change, Panel, StockLink } from "@/components/ui";
-import { dateLabel, num, pct, shortDate, timeTaipei, tone } from "@/lib/format";
+import { HORIZON_LABELS, dateLabel, num, pct, shortDate, timeTaipei, tone } from "@/lib/format";
 import { dailySummary, latestDate, summaryDates, type DailySummary, type SummaryFacts } from "@/lib/queries";
 import { requireSession } from "@/lib/session";
 
@@ -183,14 +183,16 @@ function Plan({ s }: { s: DailySummary }) {
       </Panel>
 
       <div className="gap" />
-      <Panel title="進場名單" icon="sprout" meta={p.entries.length ? `${p.entries.length} 檔` : undefined}>
+      <Panel title="進場名單" icon="sprout" meta={p.entries.length ? `${p.entries.length} 筆` : undefined}>
         {p.entries.length ? (
           <ul className="actions">
             {p.entries.map((e) => (
-              <li key={`${e.kind}-${e.stock_id}`}>
+              <li key={`${e.kind}-${e.stock_id}-${e.horizon ?? ""}`}>
                 <div className="action-head">
                   <StockLink id={e.stock_id} name={e.name} />
-                  <span className={`tag ${e.kind === "buy" ? "block" : e.kind === "setup" ? "warn" : ""}`}>{ENTRY_LABEL[e.kind]}</span>
+                  <span className={`tag ${e.kind === "buy" ? "block" : e.kind === "setup" ? "warn" : ""}`}>
+                    {e.horizon && HORIZON_LABELS[e.horizon]}{ENTRY_LABEL[e.kind]}
+                  </span>
                 </div>
                 <div className="action-nums num">
                   <span>

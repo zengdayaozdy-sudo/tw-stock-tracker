@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { addEvent, deleteEvent } from "@/app/actions";
 import { ActionForm } from "@/components/ActionForm";
 import { PriceChart, type Bar, type Marker } from "@/components/PriceChart";
-import { FlagTags, MarketNewsNote, Panel, ScoreBreakdown } from "@/components/ui";
+import { FlagTags, lotsText, MarketNewsNote, Panel, ScoreBreakdown } from "@/components/ui";
 import { Updated } from "@/components/Updated";
 import { HORIZON_LABELS, money, num, pct, shortDate, timeTaipei, todayTaipei } from "@/lib/format";
 import { dataUpdates, flagsOn, latestDate, latestScores, priceHistory, stock, stockDataDates, stockEvents, stockGroups, stockNews, stockSignals } from "@/lib/queries";
@@ -156,7 +156,7 @@ export default async function StockPage({ params }: { params: Promise<{ id: stri
               </dd>
               <dt>建議張數</dt>
               <dd>
-                {latestBuy.suggested_lots ?? 0} 張
+                {lotsText(latestBuy)}
                 <span className="faint small">　受{latestBuy.detail?.sizing?.limited_by}限制</span>
               </dd>
               {latestBuy.detail?.levels?.pe_river && (

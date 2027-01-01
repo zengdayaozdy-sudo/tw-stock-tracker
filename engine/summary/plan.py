@@ -143,11 +143,13 @@ def entry_candidates(buys: list[dict], blocked: list[dict], setups: list[dict]) 
     for s in buys:
         det = s.get("detail") or {}
         lots = s.get("suggested_lots") or 0
+        odd = (det.get("sizing") or {}).get("odd_shares") or 0
+        size = f"，建議 {lots} 張" if lots else (f"，建議零股 {odd} 股" if odd else "")
         out.append({"kind": "buy", "stock_id": s["stock_id"], "name": det.get("name"), "horizon": s.get("horizon"),
                     "entry_low": s.get("entry_low"), "entry_high": s.get("entry_high"), "stop_loss": s.get("stop_loss"),
-                    "take_profit": s.get("take_profit"), "lots": lots,
+                    "take_profit": s.get("take_profit"), "lots": lots, "odd_shares": odd,
                     "action": f"買進區間 {_num(s.get('entry_low'))}～{_num(s.get('entry_high'))} 內分批，"
-                              f"停損 {_num(s.get('stop_loss'))}" + (f"，建議 {lots} 張" if lots else "")})
+                              f"停損 {_num(s.get('stop_loss'))}{size}"})
     for x in setups:
         out.append({"kind": "setup", "stock_id": x["stock_id"], "name": x.get("name"),
                     "trigger_price": x.get("trigger_price"),

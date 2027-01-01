@@ -144,10 +144,10 @@ export function Change({ value, digits = 1 }: { value: number | null | undefined
   return <span className={tone(value)}>{pct(value, digits)}</span>;
 }
 
-function lotsText(s: Signal): string {
+export function lotsText(s: Signal): string {
   if (s.suggested_lots) return `${s.suggested_lots} 張`;
   const odd = s.detail?.sizing?.odd_shares;
-  return odd ? `零股 ${odd}` : "0";
+  return odd ? `零股 ${odd} 股` : "0 張";
 }
 
 export function BuySignalTable({ signals, showDate = false }: { signals: Signal[]; showDate?: boolean }) {

@@ -6,7 +6,7 @@ import { Updated } from "@/components/Updated";
 import { FinnhubPanels } from "@/components/FinnhubPanels";
 import { BuySignalTable, Change, Panel, StockLink } from "@/components/ui";
 import { LIGHT_LABELS, dateLabel, money, num, reboundEvidence, timeTaipei, tone } from "@/lib/format";
-import { dailySummary, dataUpdates, holdingsDetail, lastHeartbeat, latestDate, latestJob, market, signalsOn } from "@/lib/queries";
+import { dailySummary, dataUpdates, holdingsDetail, lastHeartbeat, latestDate, latestJob, market, runtimeConfig, signalsOn } from "@/lib/queries";
 import { requireSession } from "@/lib/session";
 import { goToStock } from "./actions";
 
@@ -59,7 +59,7 @@ function WatchTable({ items, kind }: { items: WatchItem[]; kind: "observe" | "se
               <td className="n down">{num(x.stop_loss)}</td>
               <td className="n up">{num(x.take_profit)}</td>
               <td className="n">
-                {x.suggested_lots ? `${x.suggested_lots} 張` : x.odd_shares ? `零股 ${x.odd_shares}` : "0 張"}
+                {x.suggested_lots ? `${x.suggested_lots} 張` : x.odd_shares ? `零股 ${x.odd_shares} 股` : "0 張"}
                 {x.size_factor != null && x.size_factor < 1 && <div className="small muted">部位 ×{x.size_factor}</div>}
               </td>
               <td className="wrap">
@@ -96,7 +96,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
       </>
     );
 
-  const [m, buys, sells, holdings, fetchJob, signalJob, notifyJob, heartbeat, upd, summary] = await Promise.all([
+  const [m, buys, sells, holdings, fetchJob, signalJob, notifyJob, heartbeat, upd, summary, runtime] = await Promise.all([
     market(date),
     signalsOn(date, "buy"),
     signalsOn(date, "sell"),
@@ -107,7 +107,9 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
     lastHeartbeat("monitor_heartbeat"),
     dataUpdates(),
     dailySummary(date),
+    requested ? null : runtimeConfig(),
   ]);
+  const limit = runtime?.config.risk.position.max_holdings;
   const ranked = (m?.groups ?? []).filter((g) => g.rank);
   const blocked: WatchItem[] = signalJob?.detail?.blocked ?? [];
   const setups: WatchItem[] = signalJob?.detail?.setups ?? [];
@@ -287,7 +289,15 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
         {buys.length === 0 && m?.light === "bearish" && !rebounding ? (
           <p className="empty">大盤燈號偏空，今日不發新買進訊號</p>
         ) : (
-          <BuySignalTable signals={buys} />
+          <>
+            {buys.length > 0 && (
+              <p className="panel-note">
+                共 {new Set(buys.map((s) => s.stock_id)).size} 檔，同一檔的短線與中長線建議不重複加總。
+                {limit != null && `持股上限 ${limit} 檔，目前還可新增 ${Math.max(0, limit - holdings.length)} 檔。`}
+              </p>
+            )}
+            <BuySignalTable signals={buys} />
+          </>
         )}
         {blocked.length > 0 && (
           <div className="panel-body small" style={{ borderTop: "1px solid var(--line)" }}>
@@ -395,7 +405,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
                         <td className="n">
                           <Change value={h.close ? h.close / h.avg_cost - 1 : null} />
                         </td>
-                        <td className="n">{num(h.stop_loss)}</td>
+                        <td className="n">{num(sell?.stop_loss ?? h.stop_loss)}</td>
                         <td>
                           {sell ? (
                             <span className="tag block" title={sell.reason}>

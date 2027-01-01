@@ -498,6 +498,8 @@ export type EntryCandidate = {
   take_profit?: number | null;
   trigger_price?: number | null;
   lots?: number;
+  odd_shares?: number;
+  horizon?: string;
   blocked_by?: string[];
 };
 export type SummaryPlan = {
