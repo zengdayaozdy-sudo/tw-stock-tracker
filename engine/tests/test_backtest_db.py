@@ -34,6 +34,30 @@ def _settings():
     return dataclasses.replace(s, backtest={**s.backtest, "start": "2025-11-03", "holdout_months": 3})
 
 
+def test_extending_context_past_future_split_keeps_prior_prices_plans_and_trades(repo):
+    from engine.backtest.runner import evaluate
+
+    s = _settings()
+    start, cutoff, ex_day = date(2026, 8, 3), date(2026, 9, 30), date(2026, 10, 1)
+    repo.upsert("price_adjustments", [
+        {"stock_id": sid, "date": ex_day, "kind": "split", "before_price": 200, "after_price": 50}
+        for sid in ("1111", "2222", "3333")
+    ])
+    repo.conn.execute(
+        "UPDATE daily_prices SET open=open/4, high=high/4, low=low/4, close=close/4 WHERE date >= %s", (ex_day,)
+    )
+    early, late = (load_context(s, repo, start, end) for end in (cutoff, AS_OF))
+    for sid, frame in early.frames.items():
+        prices = late.frames[sid].prices
+        assert frame.prices.equals(prices.loc[:str(cutoff)])
+        assert prices.loc[str(ex_day), "quote_scale"] == .25
+    _, short, earlier_plans = evaluate(early, s)
+    _, long, later_plans = evaluate(late, s)
+    assert earlier_plans == {d: v for d, v in later_plans.items() if d <= cutoff}
+    assert short["equity"] == long["equity"][:len(early.calendar)]
+    assert short["trades"] == [t for t in long["trades"] if t["closed"] <= str(cutoff)]
+
+
 def test_fingerprint_tracks_historical_revisions_only_through_cutoff(repo):
     settings = _settings()
     stop = date(2026, 8, 6)

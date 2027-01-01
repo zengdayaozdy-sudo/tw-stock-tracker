@@ -40,10 +40,16 @@ class TwStockCommission(bt.CommInfoBase):
 
     def _getcommission(self, size, price, pseudoexec):
         value = abs(size) * price
-        fee = max(self.p.min_fee, math.floor(value * self.p.rate * self.p.discount))
+        # 連續單位換算的浮點尾差不可讓剛好整元的費用少一元。
+        fee = max(self.p.min_fee, math.floor(value * self.p.rate * self.p.discount + 1e-9))
         if size < 0:
-            fee += math.floor(value * self.p.tax)
+            fee += math.floor(value * self.p.tax + 1e-9)
         return fee
+
+
+class QuoteFeed(bt.feeds.PandasDirectData):
+    lines = ("quote_scale",)
+    params = (("quote_scale", 6),)
 
 
 def build_feed(prices: pd.DataFrame, calendar: pd.DatetimeIndex) -> bt.feeds.PandasDirectData:
@@ -55,12 +61,16 @@ def build_feed(prices: pd.DataFrame, calendar: pd.DatetimeIndex) -> bt.feeds.Pan
         p[col] = p[col].fillna(close)
     p["close"] = close
     p["volume"] = p["volume"].fillna(0)
+    p["quote_scale"] = prices["quote_scale"].reindex(calendar).ffill().fillna(1) if "quote_scale" in prices else 1
     # 固定欄序後按列迭代，避免每檔每個交易日逐格查詢 pandas。
-    return bt.feeds.PandasDirectData(dataname=p, datetime=0, open=1, high=2, low=3, close=4, volume=5, openinterest=-1)
+    return QuoteFeed(dataname=p, datetime=0, open=1, high=2, low=3, close=4, volume=5, openinterest=-1)
 
 
 def _fill_on_trading_day(order, price, ago):
     """補值只供計算持股市值。停牌日買單當日失效，賣單延到恢復交易。"""
+    if order.isbuy() and order.info.get("quote_scale", 1) != order.data.quote_scale[ago]:
+        # 昨日限價和張數跨除權息後不再適用。保守略過，不假設能在除權日先改單。
+        return 0
     return abs(order.executed.remsize) if order.data.volume[ago] > 0 else 0
 
 
@@ -122,14 +132,18 @@ class PlanStrategy(bt.Strategy):
             pos = self.getposition(data)
             if pos.size <= 0 or info.get("exiting"):
                 continue
-            h = {"stock_id": sid, "shares": pos.size, "avg_cost": info["cost_per_share"],
-                 "opened_date": info["opened"], "stop_loss": info["stop"], "take_profit": info["target"],
-                 "highest_close": info["highest"]}
-            res = check_holding(h, self._closes_since(sid, info["opened"], d), plan.scores.get(sid, {}), [], d,
+            scale = data.quote_scale[0]
+            h = {"stock_id": sid, "shares": pos.size / scale, "avg_cost": info["cost_per_share"] * scale,
+                 "opened_date": info["opened"], "stop_loss": info["stop"] * scale,
+                 "take_profit": info["target"] * scale, "highest_close": info["highest"] * scale}
+            history = self._closes_since(sid, info["opened"], d)
+            if scale != 1:
+                history = [(day, close * scale) for day, close in history]
+            res = check_holding(h, history, plan.scores.get(sid, {}), [], d,
                                 bearish, risk, self.p.international)
             if res is None:
                 continue
-            info["highest"] = res["highest"]
+            info["highest"] = res["highest"] / scale
             # 回測中「達停利目標」也直接出場（實盤可改用移動停利續抱）；收盤跌破停損但停損單未成交時同樣出場
             exits = list(res["triggered"])
             # 停損單一律在每日 next() 重掛：前一天掛的單已進入券商佇列，這裡取消一定生效；
@@ -140,10 +154,9 @@ class PlanStrategy(bt.Strategy):
                 self.exit_reason[sid] = exits[0]
                 self.close(data=data)
                 continue
-            stop = effective_stop({**h, "highest_close": info["highest"]}, bearish, risk)  # 偏空收緊、保本停損
+            stop = effective_stop({**h, "highest_close": res["highest"]}, bearish, risk)  # 偏空收緊、保本停損
             if stop:
-                self._place_stop(sid, data, pos.size, stop)
-                info["stop_now"] = stop
+                self._place_stop(sid, data, pos.size, stop / scale)
 
     def _place_stop(self, sid: str, data, size: int, price: float) -> None:
         order = self.sell(data=data, size=size, exectype=bt.Order.Stop, price=price)
@@ -166,9 +179,9 @@ class PlanStrategy(bt.Strategy):
             for g in self.p.groups_of.get(other, []):
                 total[g] = total.get(g, 0.0) + value
         # 同一天已送出的限價買單也要預留額度，避免隔天同時成交突破族群上限。
-        for other, (order, candidate) in self.pending.items():
+        for other, (order, _candidate) in self.pending.items():
             for g in self.p.groups_of.get(other, []):
-                total[g] = total.get(g, 0.0) + order.created.size * candidate.levels.entry_high
+                total[g] = total.get(g, 0.0) + order.created.size * order.created.price
         return max((total.get(g, 0.0) for g in groups), default=0.0)
 
     def _enter(self, d: date, plan: DayPlan, risk: dict) -> None:
@@ -192,7 +205,11 @@ class PlanStrategy(bt.Strategy):
             if need > cash:
                 self.skipped["資金不足"] += 1
                 continue
-            order = self.buy(data=self.by_id[c.stock_id], size=shares, exectype=bt.Order.Limit, price=lv.entry_high)
+            data = self.by_id[c.stock_id]
+            scale = data.quote_scale[0]
+            # 先用當日報價取整張／整股，再做等值換算，保留實際買進股數供報表使用。
+            order = self.buy(data=data, size=shares * scale, exectype=bt.Order.Limit, price=lv.entry_high / scale,
+                             quote_scale=scale, quoted_shares=shares)
             self.pending[c.stock_id] = (order, c)
             cash -= need
             count += 1
@@ -209,11 +226,13 @@ class PlanStrategy(bt.Strategy):
             if c is None:
                 return
             cost_total = ex.price * ex.size + ex.comm
-            stop = min(c.levels.stop_loss, round_tick(ex.price * 0.999, "down"))
+            scale = order.data.quote_scale[0]
+            stop = min(c.levels.stop_loss, round_tick(ex.price * scale * 0.999, "down"))
             self.book[sid] = {
-                "opened": d, "shares": ex.size, "cost_total": cost_total, "cost_per_share": cost_total / ex.size,
-                "stop": stop, "target": c.levels.take_profit, "highest": ex.price, "horizons": c.horizons,
-                "entry_price": ex.price, "triggers": list(c.triggers), "score": c.score,
+                "opened": d, "shares": order.info["quoted_shares"], "cost_total": cost_total,
+                "cost_per_share": cost_total / ex.size, "stop": stop / scale, "target": c.levels.take_profit / scale,
+                "highest": ex.price, "horizons": c.horizons,
+                "entry_price": ex.price * scale, "triggers": list(c.triggers), "score": c.score,
                 "regime": c.regime,
             }
             return  # 停損單在下一次 next() 掛出
@@ -235,8 +254,8 @@ class PlanStrategy(bt.Strategy):
         pnl = proceeds - info["cost_total"]
         self.trades.append({
             "stock_id": sid, "name": (self.p.names or {}).get(sid), "opened": info["opened"].isoformat(),
-            "closed": d.isoformat(), "days": (d - info["opened"]).days, "shares": size,
-            "entry": round(info["entry_price"], 2), "exit": round(ex.price, 2),
+            "closed": d.isoformat(), "days": (d - info["opened"]).days, "shares": info["shares"],
+            "entry": round(info["entry_price"], 2), "exit": round(ex.price * order.data.quote_scale[0], 2),
             "pnl": round(pnl, 2), "pnl_pct": round(pnl / info["cost_total"], 6),
             "reason": reason, "horizons": info["horizons"], "triggers": info["triggers"], "regime": info["regime"],
         })
@@ -249,8 +268,8 @@ class PlanStrategy(bt.Strategy):
             pos = self.getposition(data)
             if pos.size > 0:
                 self.open_positions.append({
-                    "stock_id": sid, "opened": info["opened"].isoformat(), "shares": pos.size,
-                    "entry": round(info["entry_price"], 2), "last": float(data.close[0]),
+                    "stock_id": sid, "opened": info["opened"].isoformat(), "shares": info["shares"],
+                    "entry": round(info["entry_price"], 2), "last": round(float(data.close[0]) * data.quote_scale[0], 10),
                     "unrealized_pct": round(float(data.close[0]) * pos.size / info["cost_total"] - 1, 6),
                 })
 

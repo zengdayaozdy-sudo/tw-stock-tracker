@@ -24,6 +24,8 @@ python -m engine.backtest.weekly
 
 ### 回測範圍與方法
 
+- 暖身期起點由回測起日決定。以第一筆價格為單位，每個交易日只計入該日已生效的除權息、分割與減資。當天實際報價除以累計調整係數，得到連續序列。訊號日先將歷史行情換算為該日報價，再計算價位、跳動單位、張數、零股和風險額度。交易金額與手續費以等值的單位記帳。
+- 例如一拆二後每股從 100 元變成 50 元，持有部位的市值不因分割減半。前一天未成交的限價買單於換算單位改變時失效。既有持股及停損按參考價等值調整，現金股利視為立即再投入。交易明細的股數為買進股數，買賣價分別用當天報價，跨公司行動的損益須以還原後市值與交易成本計算。真實股利入帳時間、所得稅及特殊公司行動可能造成差異。
 - 自選股使用同一份日曆和逐日訊號。回測依公布日更新基本面資料，查詢跨越公布日也會重算。估值基準和指標有效期間每天判斷。入選分數只允許提高，下調、換權重或更改進場條件須用原本的 `tune` 重新產生計畫。
 - `config/tune.yaml` 的 weekly.grid 交叉測試入選與出場分數、單檔資金上限、移動停利和保本停損。先比最大回撤與交易筆數，再比年化報酬。符合門檻的組合、現行設定和單獨調整部位上限的組合再跑高滑價測試。單檔上限另列 6%、8%、10%、12% 對照，固定持股檔數和其餘參數。
 - 向前驗證從調參期的前半段開始。每段用截至前一交易日的累積淨值與已平倉筆數挑選，接下來一段由現金起算，對照現行規則。沒有合格者就用現行規則。驗證的是原滑價選參方法，雙重合格組另列。
@@ -39,16 +41,17 @@ python -m engine.backtest.weekly
 
 | 資料 | 主要來源 | 核對及缺漏處理 |
 |---|---|---|
+| 公司基本資料 | [上市公司](https://data.gov.tw/dataset/18419)與[上櫃公司](https://data.gov.tw/dataset/25036) | 交易所連線失敗時讀官方同表號 CSV。檢查出表日期、產業、上市櫃日期、實收資本額及面額欄位，拒絕異常日期、重複公司及缺欄。 |
 | 交易日、行情、估值、三大法人、融資券、借券 | [證交所](https://openapi.twse.com.tw/) 與 [櫃買中心](https://www.tpex.org.tw/openapi/) | 歷史整批日報按市場及日期下載。成交量、法人及借券用股，融資融券用張。[上市](https://www.twse.com.tw/zh/trading/margin/twt93u.html)與[上櫃借券](https://www.tpex.org.tw/zh-tw/mainboard/trading/margin-trading/sbl.html)依前日餘額、賣出、還券與調整數核對。 |
 | 外資持股比例 | [上市統計](https://www.twse.com.tw/zh/trading/foreign/mi-qfiis.html) 及 [上櫃排行](https://www.tpex.org.tw/zh-tw/mainboard/trading/major-institutional/stock-ocfi.html) | 每日修補最近十個日曆日，核對實際交易日及 0–100% 範圍。 |
-| 月營收 | [上市彙總](https://data.gov.tw/dataset/18420)、[上櫃彙總](https://data.gov.tw/dataset/56510) 與[公開資訊觀測站](https://mops.twse.com.tw/) | 當期彙總採出表日和次月 10 日較晚者。歷史按市場及年月讀取國內外公司分表，金額從仟元轉為元。 |
+| 月營收 | [上市彙總](https://data.gov.tw/dataset/18420)、[上櫃彙總](https://data.gov.tw/dataset/56510) 與[公開資訊觀測站](https://mops.twse.com.tw/) | 當期彙總優先使用交易所，備援為同表號的官方 CSV。採出表日和次月 10 日較晚者。歷史按市場及年月讀取國內外公司分表，金額從仟元轉為元。 |
 | 季報 | [公開資訊觀測站 iXBRL](https://academy.twse.com.tw/page/library/tips/6.html) 及[案例文件整批下載](https://mops.twse.com.tw/mops/#/web/t203sb02) | 逐公司核對年、季、科目、期間及單位。先查合併，無申報才查個別。第四季損益以全年減前三季累計，EPS 也採差額估算，股本變動或四捨五入可能造成差異。資產負債表直接取期末值。 |
 | 公司行動、0050 | [上市每日行情](https://www.twse.com.tw/zh/trading/historical/stock-day.html)、[ETF 分割](https://www.twse.com.tw/zh/announcement/split/twtcau.html)及[櫃買除權息](https://www.tpex.org.tw/zh-tw/announce/market/ex/cal.html) | 依當日公告的前收盤與參考價還原除權息、分割和減資。0050 收盤按月查詢，[2025 年 6 月分割停牌期](https://www.twse.com.tw/staticFiles/news/news/tsecnews/8a8216d696b406fc0196ce27c2e90063.pdf)保留空白並略過缺漏警告。 |
 | 外資台指期淨未平倉 | [期交所 OpenAPI](https://openapi.taifex.com.tw/) | 僅取臺股期貨的外資及陸資，核對多方減空方。漏抓時使用[公開歷史彙整](https://github.com/optoptoptopt/taiwan-futures-daily)，至少要有一天和已知資料重疊，重疊值須全部一致。 |
 | 美元兌台幣 | [臺灣銀行歷史牌告](https://rate.bot.com.tw/xrt/history) | 取美元即期買賣中價。任一側缺值就略過。 |
 | 費半與台積電 ADR | [Nasdaq SOX](https://www.nasdaq.com/market-activity/index/sox/historical)、[Nasdaq TSM](https://www.nasdaq.com/market-activity/stocks/tsm/historical) | [Yahoo Finance](https://finance.yahoo.com/quote/TSM/history/) 為備援，費半另有 [FRED](https://fred.stlouisfed.org/series/NASDAQSOX)。按紐約交易日記錄原始收盤價，台股燈號只使用當日以前的美股資料。 |
 | 集保大戶持股 | [臺灣集中保管結算所股權分散表](https://data.gov.tw/dataset/11452) 及 [wirelessr 的公開歸檔](https://github.com/wirelessr/tdcc-opendata-archive) | 原始資料依政府資料開放授權條款第 1 版提供。採分級 12 至 15 合計（400,001 股以上），排除調整數。報表採每週末交易日，計分從下一個交易日開始。 |
-| 董監質押比 | [證交所彙總表](https://openapi.twse.com.tw/v1/opendata/t187ap09_L)、[櫃買彙總表](https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap09_O) | 依實際出表日期保存。僅採表內的數字，缺席公司保留原值及原日期，明列 0% 才列為零。兩市日期不一致、出表日超前、比率超界或代號重複時保留舊資料。 |
+| 董監質押比 | [證交所彙總表](https://openapi.twse.com.tw/v1/opendata/t187ap09_L)、[櫃買彙總表](https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap09_O) | 交易所介面讀取失敗才讀同一份 [上市 CSV](https://data.gov.tw/dataset/43532) 或 [上櫃 CSV](https://data.gov.tw/dataset/43533)。依實際出表日期保存，兩市均為不定期更新。僅採表內的數字，缺席公司保留原值及原日期，明列 0% 才列為零。兩市日期不一致、出表日超前、比率超界或代號重複時保留舊資料。 |
 | 盤中報價 | [證交所 MIS](https://mis.twse.com.tw/) | 盤中停損只採用當天監控時段內有時間戳記的正價報價，預留一分鐘供請求來回及時鐘差。報價仍可能延遲，略過的筆數記在心跳紀錄的 `ignored_quotes`。 |
 
 ### 歷史回補與限制

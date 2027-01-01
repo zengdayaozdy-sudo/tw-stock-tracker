@@ -116,6 +116,11 @@ ai:
 # 明細：POST 列表每筆的 parameters → result.titles 與 result.data，取「說明」欄
 mops:
   verified: true
+  # 上市 L、上櫃 O。對應交易所 OpenAPI 連線失敗時才讀取整批 CSV。
+  csv:
+    company_info: https://mopsfin.twse.com.tw/opendata/t187ap03_{market}.csv
+    month_revenue_all: https://mopsfin.twse.com.tw/opendata/t187ap05_{market}.csv
+    pledge: https://mopsfin.twse.com.tw/opendata/t187ap09_{market}.csv
   quarter: https://mopsov.twse.com.tw/server-java/t164sb01
   # 公開資訊觀測站「案例文件整批下載」。大量缺漏先讀同季整批檔，少量缺漏仍逐家查。
   quarter_bulk: https://mopsov.twse.com.tw/server-java/FileDownLoad?step=9&functionName=show_file2&fileName=tifrs-{year}Q{quarter}.zip&filePath=/ifrs/{year}/
@@ -129,6 +134,7 @@ mops:
 http:
   min_intervals:
     mopsov.twse.com.tw: 3
+    mopsfin.twse.com.tw: 3
     www.twse.com.tw: 1.5
     www.tpex.org.tw: 1.5
     rate.bot.com.tw: 1

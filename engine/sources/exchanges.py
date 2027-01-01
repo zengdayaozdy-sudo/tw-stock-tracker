@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
@@ -369,6 +371,42 @@ class ExchangeClient:
                 out.append({"stock_id": code, "date": trade_date, "sbl_balance": balance})
         return out
 
+    def _mops_rows(self, market: str, key: str) -> list[dict]:
+        """公開資訊觀測站整批資料。僅在交易所讀取失敗時讀相同表號的政府開放資料。"""
+        try:
+            payload = self.raw(market, key)
+        except SourceError:
+            return self._mops_csv(market, key)
+        return _rows(payload)
+
+    def _mops_csv(self, market: str, key: str) -> list[dict]:
+        suffix = {"twse": "L", "tpex": "O"}[market]
+        url = self.settings.sources["mops"]["csv"][key].format(market=suffix)
+        fields = {
+            "pledge": {"百分比", "公司名稱"},
+            "company_info": {"公司代號", "公司簡稱", "產業別", "實收資本額", "普通股每股面額",
+                             "上市日期" if market == "twse" else "上櫃日期"},
+            "month_revenue_all": {"公司代號", "資料年月", "營業收入-當月營收", "產業別",
+                                  "營業收入-去年同月增減(%)", "累計營業收入-前期比較增減(%)"},
+        }[key]
+        try:
+            text = self.http.get_bytes(url).decode("utf-8-sig")
+            reader = csv.DictReader(io.StringIO(text, newline=""), strict=True)
+            header = reader.fieldnames or []
+            if not (fields | {"出表日期"}) <= set(header) or len(header) != len(set(header)):
+                raise SourceError(f"{market} {key} CSV 欄位異常")
+            rows = list(reader)
+            if not rows or any(None in r or None in r.values() for r in rows):
+                raise SourceError(f"{market} {key} CSV 欄數異常或缺少資料")
+        except (UnicodeDecodeError, csv.Error) as exc:
+            raise SourceError(f"{market} {key} CSV 格式異常") from exc
+        days = {parse_tw_date(r["出表日期"]) for r in rows}
+        if len(days) != 1 or None in days or next(iter(days)) > datetime.now(TZ).date():
+            raise SourceError(f"{market} {key} CSV 出表日期異常")
+        if "公司代號" in fields and len({r["公司代號"].strip() for r in rows}) != len(rows):
+            raise SourceError(f"{market} {key} CSV 含重複公司")
+        return rows
+
     # ---------- 董監質押比 ----------
     def pledge_ratios(self) -> tuple[dict[str, float], date]:
         """董監質權設定占持有股數彙總表：每列是一個級距，公司名稱欄是「代號 名稱 比例」多行文字。"""
@@ -376,7 +414,7 @@ class ExchangeClient:
         as_of: date | None = None
         for market in ("twse", "tpex"):
             before = len(ratios)
-            for r in _rows(self.raw(market, "pledge")):
+            for r in self._mops_rows(market, "pledge"):
                 d = parse_tw_date(pick(r, "出表日期", "Date"))
                 if d is None or (as_of is not None and d != as_of):
                     raise SourceError("董監質押彙總表日期缺漏或不一致")
@@ -397,7 +435,7 @@ class ExchangeClient:
     def companies(self) -> list[dict]:
         out: list[dict] = []
         for market in ("twse", "tpex"):
-            for r in _rows(self.raw(market, "company_info")):
+            for r in self._mops_rows(market, "company_info"):
                 code = pick(r, "公司代號", "Code", "SecuritiesCompanyCode")
                 if not _is_common_stock(code):
                     continue
@@ -569,7 +607,7 @@ class ExchangeClient:
         """上市＋上櫃最新一期月營收彙總（全市場一次取得）：年增率、累計年增率。"""
         out: list[dict] = []
         for market in ("twse", "tpex"):
-            for r in _rows(self.raw(market, "month_revenue_all")):
+            for r in self._mops_rows(market, "month_revenue_all"):
                 code = str(pick(r, "公司代號") or "").strip()
                 if not _is_common_stock(code):
                     continue

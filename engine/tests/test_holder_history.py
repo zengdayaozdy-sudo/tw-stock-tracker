@@ -153,3 +153,42 @@ def test_malformed_pledge_reports_fail_closed(otc, monkeypatch):
     monkeypatch.setattr(ex, "raw", lambda market, key: listed if market == "twse" else otc)
     with pytest.raises(SourceError):
         ex.pledge_ratios()
+
+
+def test_pledge_csv_fallback_matches_openapi_and_respects_multiline_rows(monkeypatch):
+    ex = ExchangeClient(load_settings("free"), Reports())
+    urls = []
+
+    def primary(market, key):
+        if market == "tpex":
+            return [{"Date": "1150819", "CompanyName": "6488 環球晶 3.62"}]
+        raise SourceError("連線失敗")
+
+    def read(url):
+        urls.append(url)
+        return '\ufeff出表日期,百分比,公司名稱\r\n1150819,10 以下,"2330 台積電 0\r\n2317 鴻海 5.01\r\n"\r\n'.encode()
+
+    monkeypatch.setattr(ex, "raw", primary)
+    monkeypatch.setattr(ex.http, "get_bytes", read)
+    assert ex.pledge_ratios() == ({"2330": 0, "2317": 5.01, "6488": 3.62}, date(2026, 8, 19))
+    assert urls == ["https://mopsfin.twse.com.tw/opendata/t187ap09_L.csv"]
+
+
+@pytest.mark.parametrize("body", [
+    "<html>稍後再試</html>",
+    '出表日期,百分比,公司名稱\n1150819,10 以下,"2330 台積電 1',
+    "出表日期,百分比,公司名稱\n1150819,10 以下,2330 台積電 1,多欄",
+    "出表日期,百分比,公司名稱\n1150818,10 以下,6488 環球晶 1",
+])
+def test_bad_pledge_csv_or_wrong_date_does_not_update_holdings(body, monkeypatch):
+    ex = ExchangeClient(load_settings("free"), Reports())
+
+    def primary(market, key):
+        if market == "twse":
+            return [{"出表日期": "1150819", "公司名稱": "2330 台積電 1"}]
+        raise SourceError("timeout")
+
+    monkeypatch.setattr(ex, "raw", primary)
+    monkeypatch.setattr(ex.http, "get_bytes", lambda url: body.encode())
+    with pytest.raises(SourceError):
+        ex.pledge_ratios()

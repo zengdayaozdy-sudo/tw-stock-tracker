@@ -6,7 +6,7 @@ from datetime import date, timedelta
 
 import pandas as pd
 
-from engine.adjust import adjust_prices
+from engine.adjust import adjust_prices, forward_prices
 from engine.repository import LISTED_HISTORY_SQL, Repository
 from engine.scoring.indicators import StockFrames
 from engine.scoring.model import ScoreResult
@@ -29,8 +29,10 @@ def _split(df: pd.DataFrame, cols: list[str]) -> dict[str, pd.DataFrame]:
     return {sid: g.set_index("date")[cols].sort_index() for sid, g in df.groupby("stock_id")}
 
 
-def load_frames(repo: Repository, ids: list[str], as_of: date, lookback_years: int) -> dict[str, StockFrames]:
-    start = as_of - timedelta(days=int(365.25 * (lookback_years + 1.3)))  # 年線需要多一年
+def load_frames(repo: Repository, ids: list[str], as_of: date, lookback_years: int, *,
+                backtest_start: date | None = None) -> dict[str, StockFrames]:
+    # 回測的暖身起日不可隨終點平移，否則延長資料也會改變過去的指標。
+    start = (backtest_start or as_of) - timedelta(days=int(365.25 * (lookback_years + 1.3)))
     conn = repo.conn
     with conn.cursor() as cur:
         cur.execute(
@@ -70,11 +72,11 @@ def load_frames(repo: Repository, ids: list[str], as_of: date, lookback_years: i
     benchmark = pd.Series([float(v) for _, v in bench_rows],
                           index=pd.DatetimeIndex([pd.Timestamp(d) for d, _ in bench_rows]), dtype=float)
 
-    # 還原股價（除權息、分割、減資），只用 as_of 當天以前已發生的調整
+    # 收盤評分以當天為準。回測用固定單位，除權息生效前不能先改寫價格。
     adjustments = repo.adjustments(ids)
     for sid, frame in prices.items():
         adj = [(d, f) for d, f in adjustments.get(sid, []) if d <= as_of]
-        prices[sid] = adjust_prices(frame, adj)
+        prices[sid] = forward_prices(frame, adj) if backtest_start is not None else adjust_prices(frame, adj)
 
     empty_p = pd.DataFrame(columns=PRICE_COLS, index=pd.DatetimeIndex([]), dtype=float)
     empty_c = pd.DataFrame(columns=CHIP_COLS, index=pd.DatetimeIndex([]))

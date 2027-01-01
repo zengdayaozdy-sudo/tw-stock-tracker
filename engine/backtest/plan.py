@@ -14,6 +14,7 @@ from typing import Any
 
 import pandas as pd
 
+from engine.adjust import prices_as_of
 from engine.config import Settings
 from engine.filters.groups import group_strength, weak_group_flags
 from engine.filters.market_light import compute_light
@@ -92,6 +93,11 @@ class Planner:
         # 每日評分結果快取（stock_id, horizon, total）：調參只改風控、濾網時不必重新評分（tune 指令）
         self._scores: dict[date, list[tuple[str, str, float]]] = {}
         self.closes = {sid: f.prices["close"].astype(float).dropna() for sid, f in frames.items()}
+        self.quoted = {
+            sid: (c * frames[sid].prices["quote_scale"].reindex(c.index)).round(10)
+            if "quote_scale" in frames[sid].prices else c
+            for sid, c in self.closes.items()
+        }
         taiex = series.get("taiex") or []
         self.taiex = pd.Series({pd.Timestamp(d): v for d, v in taiex}, dtype=float).sort_index()
         # 反彈偵測：寬度指標只依過去資料滾動計算，整段歷史算一次
@@ -113,7 +119,7 @@ class Planner:
         """市值依當天收盤 × 股數（股數為目前資料，屬近似）。"""
         out = {}
         for sid, f in self.frames.items():
-            c = self.closes[sid]
+            c = self.quoted[sid]
             c = c[c.index <= pd.Timestamp(d)]
             cap = self.shares.get(sid) * float(c.iloc[-1]) if self.shares.get(sid) and not c.empty else None
             out[sid] = replace(f, market_cap=cap)
@@ -178,7 +184,8 @@ class Planner:
             if reasons:
                 plan.blocked[sid] = reasons
                 continue
-            levels = compute_levels(f.prices, f.valuations, d, s.risk, bearish=regime["mode"] != "normal")
+            levels = compute_levels(prices_as_of(f.prices, d), f.valuations, d, s.risk,
+                                    bearish=regime["mode"] != "normal")
             if levels is None:
                 continue
             horizons = [h for h in HORIZONS if sid in selected[h]]

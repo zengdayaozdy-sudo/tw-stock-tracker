@@ -318,7 +318,7 @@ def render(summary):
             if key in review["benchmarks"]:
                 lines.append(row(label, {**review, **review["benchmarks"][key], "trades": "—", "win_rate": None}))
     lines += ["", "## 判讀限制", "", *[f"- {w}" for w in summary["warnings"]],
-              "- 以調參期末還原價計算，歷史跳動單位、整張股數和當時實際成交可能有差異。",
+              "- 依訊號日報價計算跳動單位與張數。隔日若發生除權息、分割或減資，前一日的買單不成交。",
               "- 未計入 Finnhub 國際事件。滑價依模擬器成交範圍及限價規則套用。",
               "- 收盤形成訊號，次一交易日限價買進。買進當日收盤後才掛停損，未模擬同日盤中停損。",
               "- 分段驗證仍受既有選股及歷史研究影響。回測獲利及回撤均不保證延續。", ""]

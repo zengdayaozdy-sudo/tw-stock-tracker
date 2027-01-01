@@ -82,7 +82,8 @@ def universe_for_backtest(settings: Settings, repo: Repository) -> tuple[list[st
     """回傳 (股票清單, 注意事項)。"""
     warnings = ["消息面無法可靠回測，回測未包含排雷濾網",
                 "處置／注意／全額交割沒有歷史資料，流動性只依日均量過濾",
-                "市值以目前股數 × 當日收盤估算"]
+                "市值以目前股數 × 當日收盤估算",
+                "下單用當日報價及股數。跨除權息按參考價調整，視同立即再投入，未模擬股息入帳與稅負"]
     if settings.enabled("full_backtest"):
         with repo.conn.cursor() as cur:
             cur.execute("SELECT stock_id FROM stocks ORDER BY stock_id")  # 含已下市，避免倖存者偏差
@@ -178,8 +179,7 @@ def load_context(settings: Settings, repo: Repository, start: date, stop: date) 
     ids, warnings = universe_for_backtest(settings, repo)
     if not ids:
         raise BacktestError("沒有可回測的股票（免費模式請先加入自選股並回補歷史）")
-    lookback = settings.scoring["lookback_years"] + (stop - start).days / 365.25 + 1
-    frames = load_frames(repo, ids, stop, int(lookback + 1))
+    frames = load_frames(repo, ids, stop, settings.scoring["lookback_years"], backtest_start=start)
     frames = {sid: f for sid, f in frames.items() if not f.prices.empty}
     groups = load_groups(repo)
     series_start = start - timedelta(days=settings.filters["market_light"]["history_days"] + 400)
