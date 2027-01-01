@@ -182,8 +182,12 @@ def test_position_size_odd_lot_and_limits():
     s = position_size(1_000_000, 1000, 920, POS)
     assert s["lots"] == 0 and s["odd_shares"] == 120  # 120,000 / 1,000 = 120 股
     assert any("零股" in n for n in s["notes"])
-    full = position_size(1_000_000, 100, 92, POS, holdings_count=8)
-    assert full["lots"] == 0 and full["limited_by"] == "持股檔數"
+    limit = POS["max_holdings"]
+    last_slot = position_size(1_000_000, 100, 92, POS, holdings_count=limit - 1)
+    assert last_slot["lots"] == 1
+    full = position_size(1_000_000, 100, 92, POS, holdings_count=limit)
+    assert full["lots"] == full["odd_shares"] == 0 and full["limited_by"] == "持股檔數"
+    assert f"持股已達 {limit} 檔上限，需先換股" in full["notes"]
     grp = position_size(1_000_000, 100, 92, POS, group_exposure=290_000)
     assert grp["lots"] == 0 and grp["limited_by"] == "族群上限"  # 只剩 10,000 額度
     assert position_size(0, 100, 92, POS)["lots"] == 0

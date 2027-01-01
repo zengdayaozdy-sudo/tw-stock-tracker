@@ -3,7 +3,7 @@
 position:
   risk_per_trade: 0.015        # 每筆最大虧損佔總資金比例
   max_position_pct: 0.12       # 單檔上限
-  max_holdings: 5              # 持股檔數上限（2026-12-01 調參：8 → 5）
+  max_holdings: 10             # 持股檔數上限（2027-01-02 由 5 檔調整為 10 檔）
   max_group_pct: 0.30          # 單一族群上限
   lot_size: 1000               # 一張股數
 
