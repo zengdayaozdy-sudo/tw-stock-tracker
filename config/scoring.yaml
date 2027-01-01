@@ -111,11 +111,12 @@ finnhub:
   results_days: 3               # 美東日曆日，含今天
   pending_days: 1               # 美東今天和明天
   surprise: 0.05                # 實際值與預估值差距達 5% 才計入
-  direct_weight: 1.0
-  related_weight: 0.5
+  # 2026 歷史對照前段未改善成交結果，事件加減分與上限減半；財報進場限制維持。
+  direct_weight: 0.5
+  related_weight: 0.25
   points:
-    short: {news: 2, earnings: 3, pending: 1, cap: 5}
-    long: {news: 1, earnings: 2, pending: 0, cap: 3}
+    short: {news: 2, earnings: 3, pending: 1, cap: 2.5}
+    long: {news: 1, earnings: 2, pending: 0, cap: 1.5}
   block_direct_pending: true
   block_direct_miss: true
   sell_on_double_negative_max_gain: 0.0  # 本身財報低於預期＋負面消息，且未獲利才另發提醒

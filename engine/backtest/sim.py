@@ -65,6 +65,7 @@ class PlanStrategy(bt.Strategy):
     params = (
         ("plans", None),          # {date: DayPlan}
         ("risk", None),
+        ("international", None),
         ("groups_of", None),      # {stock_id: [族群名稱]}：計算族群曝險
         ("allow_odd", True),
         ("closes", None),         # {stock_id: pd.Series}：實際收盤（不含補齊的日子）
@@ -122,7 +123,7 @@ class PlanStrategy(bt.Strategy):
                  "opened_date": info["opened"], "stop_loss": info["stop"], "take_profit": info["target"],
                  "highest_close": info["highest"]}
             res = check_holding(h, self._closes_since(sid, info["opened"], d), plan.scores.get(sid, {}), [], d,
-                                bearish, risk)
+                                bearish, risk, self.p.international)
             if res is None:
                 continue
             info["highest"] = res["highest"]
@@ -269,6 +270,7 @@ def simulate(plans: dict[date, DayPlan], prices: dict[str, pd.DataFrame], calend
         cerebro.adddata(build_feed(prices[sid], calendar), name=sid)
         closes[sid] = prices[sid]["close"].astype(float).dropna()
     cerebro.addstrategy(PlanStrategy, plans=plans, risk=risk, groups_of=groups_of,
+                        international=settings.scoring.get("finnhub"),
                         allow_odd=bt_cfg.get("allow_odd_lots", True), closes=closes, names=names or {})
     strat = cerebro.run(runonce=False)[0]
     return {"equity": strat.equity, "exposure": strat.exposure, "trades": strat.trades,

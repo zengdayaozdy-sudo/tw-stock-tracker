@@ -1,0 +1,16 @@
+# 歷史對照固定 研究起始時的初始權重，後續正式設定調整不改變比較基準。
+start: "2026-01-09"
+end: "2026-12-31"
+split: "2026-07-01"
+cutoff: "23:00"
+stress_slippage: 0.003
+variants:
+  未加入: {types: []}
+  只用新聞: {types: [news], weights: &initial {direct_weight: 1.0, related_weight: 0.5, points.short.cap: 5, points.long.cap: 3}}
+  只用已公布財報: {types: [earnings], weights: *initial}
+  原權重: {types: [news, earnings], weights: *initial}
+  只計同公司: {types: [news, earnings], weights: {direct_weight: 1.0, related_weight: 0, points.short.cap: 5, points.long.cap: 3}}
+  連動減半: {types: [news, earnings], weights: {direct_weight: 1.0, related_weight: 0.25, points.short.cap: 5, points.long.cap: 3}}
+  整體減半: {types: [news, earnings], weights: &half {direct_weight: 0.5, related_weight: 0.25, points.short.cap: 2.5, points.long.cap: 1.5}}
+  原權重含預告假設: {types: [news, earnings, pending], weights: *initial, proxy: true}
+  整體減半含預告假設: {types: [news, earnings, pending], weights: *half, proxy: true}

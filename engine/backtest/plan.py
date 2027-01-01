@@ -2,7 +2,7 @@
 
 每個交易日 D（收盤後）：大盤燈號 → 三面向評分 → 族群強弱 → 流動性 → 名單 → 進場條件 → 參考價位。
 與資金、持股有關的部分（張數、持股上限、族群上限）在模擬時處理（sim.py）。
-消息面無法可靠回測，不參與（第 13 節）；處置／注意／全額交割沒有歷史資料，只用日均量過濾。
+預設不含消息面，僅 Finnhub 事件研究傳入當時可見的事件；處置／注意／全額交割沒有歷史資料，只用日均量過濾。
 """
 
 from __future__ import annotations
@@ -17,8 +17,9 @@ from engine.config import Settings
 from engine.filters.groups import group_strength, weak_group_flags
 from engine.filters.market_light import compute_light
 from engine.filters.rebound import breadth_frame, compute_rebound
+from engine.scoring.finnhub import apply_events
 from engine.scoring.indicators import Indicator, StockFrames, chips, fundamental, technical
-from engine.scoring.model import score_universe
+from engine.scoring.model import ScoreResult, score_universe
 from engine.signals.entry import entry_triggers
 from engine.signals.levels import Levels, compute_levels
 from engine.signals.regime import market_regime
@@ -102,7 +103,7 @@ class Planner:
             out[sid] = replace(f, market_cap=cap)
         return out
 
-    def day(self, d: date) -> DayPlan:
+    def day(self, d: date, impacts: dict[str, list[dict]] | None = None) -> DayPlan:
         s = self.settings
         light = compute_light(self.series, d, s.filters["market_light"])
         rebound = (compute_rebound(self.taiex, self.breadth, self.volume, self.foreign_oi, d, self.rebound_cfg)
@@ -117,9 +118,18 @@ class Planner:
             scored = [(r.stock_id, r.horizon, r.total) for r in results if r.status == "ok" and r.total is not None]
             self._scores[d] = scored
         totals = {h: {} for h in HORIZONS}
+        blocks = {}
         for sid, horizon, total in scored:
-            totals[horizon][sid] = total
-            plan.scores.setdefault(sid, {})[horizon] = {"date": d.isoformat(), "total": total}
+            row = {"date": d.isoformat(), "total": total}
+            if impacts and impacts.get(sid):
+                result = ScoreResult(sid, d, horizon, total=total)
+                apply_events(result, impacts[sid], s.scoring["finnhub"], d.isoformat())
+                event = result.breakdown["finnhub"]
+                row.update(total=result.total, finnhub=event)
+                if event["block"]:
+                    blocks[sid] = event["block"]
+            totals[horizon][sid] = row["total"]
+            plan.scores.setdefault(sid, {})[horizon] = row
 
         # 族群強弱（範圍：回測的全部股票）
         gcfg = s.filters["group_strength"]
@@ -142,7 +152,7 @@ class Planner:
             triggers = entry_triggers(f.prices, f.chips, d, s.risk, f.benchmark, regime["entry_conditions"])
             if not triggers:
                 continue
-            reasons = []
+            reasons = list(blocks.get(sid, []))
             if sid in illiquid:
                 reasons.append("流動性不足")
             if regime["mode"] == "blocked":

@@ -35,13 +35,13 @@ def calculate(data, sid="2330", base=70, horizon="short"):
 def test_dedup_scope_and_caps():
     s = story("TSMC raises revenue guidance")
     data = {"市場": [s], "TSM": [s, story("TSMC raises outlook")], "財報": [earnings(1.2)]}
-    assert calculate(data).total == 75
-    assert calculate(data, "3131").total == 72.5
+    assert calculate(data).total == 72.5
+    assert calculate(data, "3131").total == 71.25
     assert calculate(data, "2603").total == 70
-    assert calculate(data, horizon="long").total == 73
+    assert calculate(data, horizon="long").total == 71.5
     data["市場"].append(story("Nvidia wins major contract"))
     r = calculate(data)
-    assert r.total == 75 and len(r.breakdown["finnhub"]["events"]) == 3
+    assert r.total == 72.5 and len(r.breakdown["finnhub"]["events"]) == 3
     assert calculate(data, base=99).total == 100
     assert calculate(data, base=None).total is None
 
@@ -53,11 +53,11 @@ def test_no_speculation_cross_company_or_future():
     assert calculate(data).total == 70
     assert calculate({"市場": [story("TSMC cuts forecast"), story("TSMC raises forecast")]}).total == 70
     assert calculate({"財報": [earnings(-9, offset=2)]}).total == 70
-    assert calculate({"財報": [earnings(-9, offset=1)]}).total == 69
+    assert calculate({"財報": [earnings(-9, offset=1)]}).total == 69.5
     assert calculate({"財報": [earnings(-9, offset=-3)]}).total == 70
 
 
-@pytest.mark.parametrize(("actual", "estimate", "expected"), [(0, 1, 67), (-0.9, -1, 73), (1, 0, 70),
+@pytest.mark.parametrize(("actual", "estimate", "expected"), [(0, 1, 68.5), (-0.9, -1, 71.5), (1, 0, 70),
                                                               (1.01, 1, 70), (1, None, 70), ("壞資料", 1, 70)])
 def test_earnings_uses_actual_and_valid_estimate(actual, estimate, expected):
     assert calculate({"財報": [earnings(actual, estimate)]}).total == expected
@@ -70,9 +70,9 @@ def test_sell_requires_corroboration_and_pending_does_not_force_sale():
         return check_holding(h, [(DAY, close)], scores, [], DAY, False, SETTINGS.risk, CFG)["triggered"]
 
     pending = calculate({"財報": [earnings(None)]}, base=45)
-    assert pending.total == 44 and pending.breakdown["finnhub"]["block"]
+    assert pending.total == 44.5 and pending.breakdown["finnhub"]["block"]
     assert not check(pending)
-    assert "score_drop" in check(calculate({"財報": [earnings(0.8)]}, base=47))
+    assert "score_drop" in check(calculate({"財報": [earnings(0.8)]}, base=46))
     data = {"財報": [earnings(0.8)], "市場": [story("TSMC cuts forecast")]}
     assert "finnhub" in check(calculate(data))
     assert not check(calculate(data), close=101)
@@ -88,16 +88,16 @@ def test_replay_and_api_outage(conn, monkeypatch):
                         lambda *_: ({"財報": [earnings(.85)], "市場": [story("TSMC cuts forecast")]}, []))
     r = ScoreResult("2330", DAY, "short", total=60)
     score_events(repo, [r], CFG, DAY, NOW)
-    assert r.total == 55
+    assert r.total == 57.5
     repo.upsert("scores", [r.row()])
-    assert repo.latest_scores("2330", DAY)["short"]["finnhub"]["delta"] == -5
+    assert repo.latest_scores("2330", DAY)["short"]["finnhub"]["delta"] == -2.5
     monkeypatch.setattr("engine.scoring.finnhub.fetch_sources", lambda *_: ({}, ["金鑰失效"]))
     score_events(repo, [r], CFG, DAY, NOW)
-    assert r.total == 55
+    assert r.total == 57.5
     monkeypatch.setattr("engine.scoring.finnhub.fetch_sources", lambda *_: pytest.fail("歷史重跑不可呼叫即時資料"))
     r = ScoreResult("2330", DAY, "short", total=61)
     score_events(repo, [r], CFG, DAY, NOW + timedelta(days=10))
-    assert r.total == 56
+    assert r.total == 58.5
 
 
 def test_rate_limit_and_headers(monkeypatch):
