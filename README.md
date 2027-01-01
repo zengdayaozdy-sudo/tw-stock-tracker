@@ -87,7 +87,7 @@ Next.js 16（App Router）＋TypeScript，部署在 Vercel，單一密碼登入�
 
 ### Finnhub 新聞與美股財報
 
-登入後在總覽底部可看最新 5 則國際市場新聞（台灣時間）及含今天起 7 天的美股財報（美東日期與公告時段）。新聞顯示繁中譯文並附原文連結，財報空值顯示「—」。指定歷史日期時隱藏兩區。網站與 MCP 只把公開標題傳給 Vercel AI Gateway 的 `nvidia/nemotron-3.5-lightning-free` 翻譯，由專案 OIDC 驗證。若無法翻譯會提示點閱來源。股票代號保留原樣。
+登入後在總覽底部可看最新 5 則國際市場新聞（台灣時間）及含今天起 7 天的美股財報（美東日期與公告時段）。新聞顯示繁中譯文並附原文連結，財報空值顯示「—」。指定歷史日期時隱藏兩區。網站與 MCP 使用伺服器內的 [OPUS-MT 英中模型](https://huggingface.co/Xenova/opus-mt-en-zh) 和 OpenCC 產生繁中譯文。機器翻譯僅供閱讀，判斷事件時使用原始標題。Vercel 在建置時下載並核對模型，本機開發請在 web 目錄執行一次 `npm run prepare:translation`。若無法翻譯會提示點閱來源。股票代號保留原樣。
 
 使用 [Finnhub REST API](https://finnhub.io/docs/api) 的 `/news`、`/company-news`、`/calendar/earnings`。每個伺服器執行個體按查詢快取新聞 5 分鐘、財報 30 分鐘，遇到 HTTP 429 暫停新請求 1 分鐘。未設定金鑰時隱藏區塊，MCP 呼叫會提示缺少設定。變更 Vercel 金鑰後須重新部署。
 

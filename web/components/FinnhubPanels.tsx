@@ -53,7 +53,7 @@ export function FinnhubPanels() {
     <>
       <div className="gap" />
       <div className="grid two">
-        <Panel icon="bell" title="國際市場新聞" meta="Finnhub · 中文翻譯 · 台灣時間">
+        <Panel icon="bell" title="國際市場新聞" meta="Finnhub · 機器翻譯 · 台灣時間">
           <Suspense fallback={<p className="empty">讀取新聞中…</p>}><News /></Suspense>
         </Panel>
         <Panel icon="calendar" title="美股財報行事曆" meta="Finnhub · 美東日期 · 含今天 7 天">

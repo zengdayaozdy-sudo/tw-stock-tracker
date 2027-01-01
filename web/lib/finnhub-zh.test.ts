@@ -2,28 +2,27 @@ import { afterEach, expect, it, vi } from "vitest";
 import { chineseNews, describeEarnings } from "./finnhub-zh";
 
 vi.mock("server-only", () => ({}));
-vi.mock("@vercel/oidc", () => ({ getVercelOidcToken: async () => "test-only" }));
-afterEach(() => vi.unstubAllGlobals());
+const model = vi.hoisted(() => vi.fn());
+vi.mock("@huggingface/transformers", () => ({ env: {}, pipeline: async () => model }));
+afterEach(() => { vi.clearAllMocks(); });
 
-it("只送標題給翻譯服務，同標題快取，避免送出持股或金鑰", async () => {
-  const mock = vi.fn().mockResolvedValueOnce(Response.json({
-    choices: [{ message: { content: JSON.stringify({ 0: "輝達調高財測" }) } }],
-  }));
-  vi.stubGlobal("fetch", mock);
+it("只翻譯公開標題，採用台灣繁中用語，同標題快取", async () => {
+  model.mockResolvedValueOnce([{ translation_text: "英伟达调高财测" }]);
   const input = [{ headline: "Nvidia raises forecast", source: "Reuters", url: "https://example.org", holding: 100 }];
   const translated = await chineseNews(input);
   expect(translated[0]).toMatchObject({ headline: "輝達調高財測", source: "路透社", translated: true });
   expect(await chineseNews(input)).toEqual(translated);
-  expect(mock).toHaveBeenCalledOnce();
-  const body = JSON.parse(mock.mock.calls[0][1].body);
-  expect(JSON.parse(body.messages[1].content)).toEqual({ 0: input[0].headline });
+  expect(model).toHaveBeenCalledOnce();
+  expect(model.mock.calls[0][0]).toEqual([input[0].headline]);
 });
 
-it("缺少譯文時提示點閱原文，不錯配標題", async () => {
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response("", { status: 429 })));
-  const [item] = await chineseNews([{ headline: "Apple wins contract", source: "Bloomberg" }]);
+it("缺少譯文時提示點閱原文，重試時不錯配標題", async () => {
+  model.mockRejectedValueOnce(new Error()).mockResolvedValueOnce([{ translation_text: "苹果获得合约" }]);
+  const input = [{ headline: "Apple wins contract", source: "Bloomberg" }];
+  const [item] = await chineseNews(input);
   expect(item.translated).toBe(false);
   expect(item.headline).toContain("點閱原文");
+  expect((await chineseNews(input))[0].headline).toBe("蘋果獲得合約");
 });
 
 it("財報中文說明保留零值與美東日期，不將缺值當作零", () => {

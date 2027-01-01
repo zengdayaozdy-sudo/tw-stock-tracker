@@ -7,15 +7,17 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepare:translation": "node scripts/translation.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",
+    "@huggingface/transformers": "3.8.1",
     "@modelcontextprotocol/server": "^2.4.0",
-    "@vercel/oidc": "^6.0.10",
     "lightweight-charts": "^5.2.1",
     "mcp-handler": "^2.3.1",
     "next": "^16.4.5",
+    "opencc-js": "1.4.2",
     "postgres": "^4.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
