@@ -1,6 +1,6 @@
-"""系統警告（第 9 節）：資料抓取失敗、完整性檢查未過、排程未執行、FinMind 額度用盡、盤中監控停止。
+"""系統警告（第 9 節）：資料抓取失敗、完整性檢查未過、排程未執行、盤中監控停止。
 
-只讀 job_logs 與 api_usage，所以任何步驟失敗後都能在最後補送警告。
+只讀排程紀錄，所以任何步驟失敗後都能在最後補送警告。
 """
 
 from __future__ import annotations
@@ -63,13 +63,15 @@ def collect_alerts(settings: Settings, repo: Repository, as_of: date, now: datet
     if not weekend and not repo.jobs_on(prev):
         alerts.append(f"排程未執行：前一個交易日 {prev} 沒有任何執行紀錄")
 
-    # FinMind 額度：某小時用量達到預算上限（程式會暫停等待，但代表額度吃緊）
-    fm = settings.sources["finmind"]
-    budget = int(fm["hourly_limit"][settings.plan.name] * fm.get("safety_margin", 0.9))
-    day_start = datetime.combine(as_of, time(0), tzinfo=TZ)
-    for hour, calls in repo.api_usage_on("finmind", day_start, day_start + timedelta(days=1)):
-        if calls >= budget:
-            alerts.append(f"FinMind 額度用盡：{hour.astimezone(TZ):%H} 時已用 {calls} 次（上限 {budget}），已暫停等待")
+    for name in ("fetch", "filters"):
+        job = jobs.get(name) or {}
+        detail = job.get("detail") or {}
+        warnings = (detail.get("quality") or {}).get("warnings", []) if name == "fetch" else detail.get("warnings", [])
+        missing_words = ("讀取失敗", "補抓失敗", "季報未更新", "未取得", "無法核對", "抓取失敗",
+                         "查無美股", "無月營收", "檔外資持股比例")
+        missed = [w for w in warnings if any(t in w for t in missing_words)]
+        if missed:
+            alerts.append(f"{STEP_LABELS[name]}有 {len(missed)} 項資料缺漏，{missed[0][:120]}")
 
     # 盤中停損監控心跳（第 8 階段啟用後才檢查）
     last = repo.last_heartbeat(MONITOR_JOB)

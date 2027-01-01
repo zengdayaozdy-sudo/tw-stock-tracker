@@ -38,7 +38,6 @@ Settings → Secrets and variables → Actions：
 | 類型 | 名稱 | 必要 | 說明 |
 |---|---|---|---|
 | Secret | `DATABASE_URL` | ✓ | Neon 連線字串 |
-| Secret | `FINMIND_TOKEN` | ✓ | FinMind token（有 token 每小時 600 次） |
 | Secret | `LINE_CHANNEL_ACCESS_TOKEN` | ✓ | LINE Messaging API 長期 token |
 | Secret | `LINE_OWNER_USER_ID` | ✓ | 推播對象（自己的 user ID，U 開頭） |
 | Secret | `ANTHROPIC_API_KEY` | | 消息面改用 Claude 判讀時 |
@@ -95,7 +94,7 @@ git clone https://github.com/zengdayaozdy-sudo/tw-stock-tracker.git ~/tw-stock-t
 
 1. `migrate` → `companies` → `seed-groups`（或 GitHub Actions 手動操作執行 `companies`、`seed-groups`）
 2. 網站「自選股」或 `watch add 2330 2317 …` 加入自選股（免費模式上限 100 檔）
-3. 回補歷史：每日排程的 `backfill-new` 依本小時剩餘 FinMind 額度自動回補（每次最多 40 檔，上限在 `config/sources.yaml` 的 `backfill_new`）；想一次補完可手動 `backfill --years 5`
+3. 每日排程用 `backfill-new` 分批補歷史。每次預設最多 8 檔，執行約 6 分鐘後保留進度，見 `config/sources.yaml` 的 `backfill_new`。手動執行 `backfill --years 5` 可延長單次處理時間，重跑同年數與股票清單可接續。
 4. 登錄目前持股（網站「持股與交易」）：總資金依持股成本合計自動計算，影響建議張數
 5. 回測前：`backtest-data --years 5`
 
@@ -105,7 +104,6 @@ git clone https://github.com/zengdayaozdy-sudo/tw-stock-tracker.git ~/tw-stock-t
 |---|---|---|
 | `PLAN` | 引擎 | free／sponsor／pro，改了即解鎖對應功能，不需改程式 |
 | `DATABASE_URL` | 全部 | Neon 連線字串 |
-| `FINMIND_TOKEN` | 引擎 | FinMind API token |
 | `LINE_CHANNEL_ACCESS_TOKEN`、`LINE_OWNER_USER_ID` | 引擎、盤中監控 | 未設定時只輸出內容、不推播（不算已送出，設定後重跑可補送） |
 | `AI_PROVIDER` | 引擎 | rules／claude／ollama；AI 連不上時自動改用關鍵字 |
 | `OLLAMA_BASE_URL`、`OLLAMA_MODEL` | 引擎 | Ollama 設定 |
@@ -149,7 +147,7 @@ GitHub Actions 的排程在尖峰時段常延遲數小時，所以由 Make 情�
 
 ### 4.1.2 公開 repo 的注意事項
 
-- GitHub Actions 的執行記錄與「手動操作」填入的參數人人可看。`notify`、`holdings`、`trade`、`stats`、`capital` 在 Actions 裡只印一行完成訊息，內容照常寫入資料庫並推播 LINE。
+- GitHub Actions 的執行記錄與「手動操作」填入的參數人人可看。`fetch`、`backfill`、`backfill-new`、`notify`、`holdings`、`trade`、`stats`、`capital` 在 Actions 裡隱藏明細，排程紀錄可在登入網站後查看。
 - 登錄買賣請用網站「持股與交易」或 MCP 的 `record_trade`，不要用「手動操作」的 trade-buy／trade-sell：參數（代號、價格、股數）會留在公開記錄裡。
 - 金鑰只放 GitHub Secrets 與 Vercel 環境變數，記錄裡會自動遮蔽。
 
@@ -162,8 +160,8 @@ GitHub Actions 的排程在尖峰時段常延遲數小時，所以由 Make 情�
 | `sync-config` | 方案與風控設定寫入資料庫（網站用） |
 | `trading-day` | 是否為交易日 |
 | `fetch [--wait-minutes N] [--require-margin]` | 抓當日資料＋完整性檢查（未通過結束碼 2）；資料未公布時每 10 分鐘重試；`--require-margin` 等到當日融資融券公布 |
-| `backfill [--years N] [代號…]` | 回補歷史（預設全部自選股 3 年） |
-| `backfill-new` | 自動回補歷史不足的自選股與持股（依剩餘額度，每次最多 40 檔；`--limit N` 可指定） |
+| `backfill [--years N] [代號…]` | 回補歷史（預設全部自選股 5 年） |
+| `backfill-new` | 自動回補歷史不足的自選股與持股（預設每批 8 檔，`--limit N` 可指定） |
 | `liquidity` / `news` / `score` / `filters` | 濾網與評分各步驟 |
 | `signals [--force]` | 買進訊號；資料不完整時暫停（`--force` 僅供除錯） |
 | `holdings` | 持股檢查與賣出提醒 |
@@ -189,7 +187,8 @@ python -m engine.cli signals --date 2026-11-06
 python -m engine.cli notify --date 2026-11-06 --resend
 ```
 
-**注意**：證交所／櫃買的每日行情 API 只提供「最新一天」，`fetch` 無法補抓過去日期的全市場行情；過去日期的自選股資料請用 `backfill`（FinMind）。補跑過去日期主要用於重算評分、濾網、訊號。
+日常 `fetch` 使用兩個市場的當日資料。過去日期的自選股資料使用 `backfill`，市場指標使用 `backtest-data`。補跑指定日期前，先核對股價與財報期別，避免交易狀態混入其他日期。細節見[公開來源與回補限制](weekly-research.md)。
+
 
 ## 6. 常見錯誤
 
@@ -199,7 +198,7 @@ python -m engine.cli notify --date 2026-11-06 --resend
 | 「官方資料尚未更新」、當天沒有報告 | 證交所 15:30 後仍未更新且等了 90 分鐘 | 手動重跑每日排程（不填日期） |
 | 「資料抓取未完成（已執行 N 分鐘…）」 | 抓取步驟中途當掉，例如 Neon 切斷閒置連線（2026-11-12 晚間補抓等融資融券時發生，已修正為等待前先提交交易） | Actions 頁面看該次執行的錯誤；晚間補抓在 23 點後手動重跑，phase 選 evening |
 | 「排程未執行」 | GitHub 排程大幅延遲、Actions 故障，或 workflow 被停用（公開 repo 60 天無活動會自動停用；本 repo 為私人，但仍可能被手動停用） | Actions 頁面確認 workflow 為 Enabled，並手動執行一次 |
-| 「FinMind 額度用盡」 | 一次回補太多檔 | 程式會暫停到下一個整點後繼續；減少 `backfill-new --limit` 或分天回補 |
+| 歷史回補有待辦 | 來源暫停、尚未公告或達單次時間上限 | 檢查 `backfill` 紀錄的 pending 與 warnings。自動回補下次接續，手動工作以相同股票與年數重跑 |
 | 「盤中停損監控可能已停止」 | Mac 睡眠、關機或程式錯誤 | 看 `monitor.log`；`launchctl kickstart -k gui/$(id -u)/com.twstock.monitor` 重啟 |
 | 報告只出現在排程記錄、手機沒收到 | 未設定 LINE Secrets 或未加官方帳號好友 | 設定 Secrets 後 `notify --resend` |
 | LINE 推播 HTTP 401／403 | token 失效或被重新發行 | 重新發行長期 token 並更新 Secret |
@@ -214,12 +213,9 @@ python -m engine.cli notify --date 2026-11-06 --resend
 | `backtest` 回「保留驗證區間已驗證過」 | 保留區間只能跑一次 | 正常保護；確實要重跑加 `--force`（結果不再是乾淨的驗證） |
 | `migrate` 失敗 | 連線字串錯誤或權限不足 | 確認 `DATABASE_URL`；migration 檔依序套用且可重複執行 |
 
-## 7. 方案升級
+## 7. 追蹤模式
 
-1. FinMind 升級後，在 GitHub Variables 把 `PLAN` 改為 `sponsor` 或 `pro`
-2. 下一次每日排程起：全市場掃描、全市場百分位、前 5% 名單、全市場族群強弱、全市場回測解鎖；網站鎖頭消失
-3. 分點、即時報價屬於哪個方案仍待確認（open-questions #1、#2），確認後在 `config/plans.yaml` 調整
-4. 全市場模式每日資料量較大，留意 Neon 免費方案容量（`maintenance` 每週清理舊紀錄）
+GitHub Variables 的 `PLAN` 決定追蹤範圍。`free` 追蹤自選股與持股，`sponsor` 及 `pro` 保留既有的全市場功能開關。三者使用相同的公開行情與證交所盤中報價。全市場回補需要較長時間及較大的 Neon 容量。券商分點和分析師預估未接入公開資料。
 
 ## 8. 備份與資料
 
@@ -227,11 +223,24 @@ python -m engine.cli notify --date 2026-11-06 --resend
 - 手動備份：`pg_dump "$DATABASE_URL" -Fc -f backup.dump`；還原：`pg_restore -d "$DATABASE_URL" --clean backup.dump`
 - `maintenance` 預設保留排程紀錄 180 天、新聞 360 天、心跳 30 天、API 用量 90 天
 
+匯率和外資台指期的免費歷史查詢有年限。移轉或重建前另外備份這兩組序列，並將檔案保存在資料庫以外的位置。匯出會拒絕覆寫現有檔案，請依實際日期命名。
+
+```bash
+python -m engine.market_history export reports/market-history-20261231.csv
+```
+
+還原時先為目標資料庫執行 `migrate`。以下指令會先驗證整份 CSV，只補入目標資料庫缺少的日期，之後再抓近期市場數值。
+
+```bash
+python -m engine.market_history restore reports/market-history-20261231.csv
+python -m engine.cli backtest-data --years 5
+```
+
 ## 9. 驗收清單（第 16 節）
 
 | # | 條件 | 自動測試 | 上線後確認 |
 |---|---|---|---|
-| 1 | free 模式 30 檔跑完一天未超出 FinMind 免費額度 | `test_acceptance.py`：最壞情況 316 次 ≤ 每小時 540 | 系統狀態頁 FinMind 額度 |
+| 1 | 免行情金鑰完成資料更新 | `test_public_sources.py`、`test_official.py`、`test_backfill_capacity.py` | 系統狀態頁涵蓋檔數與最新日期 |
 | 2 | 切換 sponsor 後鎖頭解鎖且不需改程式 | `test_acceptance.py`、`test_config.py` | 改 `PLAN` 後看設定頁 |
 | 3 | 資料缺漏時暫停訊號並推播警告 | `test_signals_db.py`、`test_notify_db.py` | — |
 | 4 | LINE 報告與網站一致 | `test_notify_db.py`（報告只讀資料庫，網站讀同一份資料） | 對照當天報告與總覽頁 |

@@ -2,46 +2,39 @@
 # verified: true 代表已由官方文件確認；false 代表需在 GitHub Actions 執行
 # `python -m engine.cli probe` 實測確認欄位後再改成 true。
 
-finmind:
-  quota_exceeded_wait_seconds: 600   # 收到 402（額度用完）時等多久再試；FinMind 額度為近 60 分鐘滾動計算
-  quota_exceeded_max_waits: 8
-  base_url: https://api.finmindtrade.com/api/v4/data
-  verified: true
-  # 官方快速入門：有 token 每小時 600 次，無 token 300 次
-  hourly_limit:
-    free: 600
-    sponsor: 6000      # 待確認：以官網方案頁為準
-    pro: 6000
-  safety_margin: 0.9   # 只用到上限的 90%
-  datasets:
-    stock_info: TaiwanStockInfo
-    price: TaiwanStockPrice
-    month_revenue: TaiwanStockMonthRevenue
-    income_statement: TaiwanStockFinancialStatements
-    balance_sheet: TaiwanStockBalanceSheet
-    cash_flow: TaiwanStockCashFlowsStatement
-    per: TaiwanStockPER
-    dividend: TaiwanStockDividend
-    institutional: TaiwanStockInstitutionalInvestorsBuySell
-    margin: TaiwanStockMarginPurchaseShortSale
-    shareholding: TaiwanStockShareholding
-    holding_distribution: TaiwanStockHoldingSharesPer   # 付費
-    broker_report: TaiwanStockTradingDailyReport        # Sponsor（單檔）；全市場需 Sponsor Pro
-    # 大盤燈號輸入（2026-11-08 實測不帶 token 也可取得）
-    us_price: USStockPrice                              # data_id：^SOX、TSM
-    exchange_rate: TaiwanExchangeRate                   # data_id：USD
-    futures_institutional: TaiwanFuturesInstitutionalInvestors  # data_id：TX
-    # 還原股價用（2026-11-09 實測免費可取得；TaiwanStockPriceAdj 需付費）
-    dividend_result: TaiwanStockDividendResult          # 除權息前後參考價
-    split_price: TaiwanStockSplitPrice                  # 股票分割
-    capital_reduction: TaiwanStockCapitalReductionReferencePrice  # 減資
-    # 2026-11-09 實測免費：借券賣出餘額歷史（SBLShortSalesCurrentDayBalance）
-    short_sale_balances: TaiwanDailyShortSaleBalances
-
-# 每日排程自動回補新加入的自選股：依本小時剩餘 FinMind 額度決定檔數（每檔約 11 次呼叫）
+# 既有每日工作分批回補。以實際執行時間分段，完成的日期不再下載。
 backfill_new:
-  max_per_run: 40      # 單次上限，避免排程跑太久延後每日報告
-  min_per_run: 0       # 額度不足時不回補（不等下一個整點），留給下次排程
+  max_per_run: 8
+  max_seconds: 360
+
+markets:
+  # 台銀即期買賣中價、Nasdaq 公開歷史頁。備援為 FRED 與 Yahoo Finance。
+  nasdaq: https://api.nasdaq.com/api/quote/{symbol}/historical
+  fred: https://fred.stlouisfed.org/graph/fredgraph.csv
+  # 免費的期交所歷史彙整，只補缺日，須核對與期交所或本地重疊的日期。
+  tx_archive: https://raw.githubusercontent.com/optoptoptopt/taiwan-futures-daily/main/data/chips_daily.csv
+  bot_usd: https://rate.bot.com.tw/xrt/flcsv/0/{month}/USD
+  yahoo_chart: https://query1.finance.yahoo.com/v8/finance/chart/{symbol}
+
+# 過去交易日的整批明細，日期格式依市場而異
+archive:
+  tpex:
+    prices: https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes
+    valuations: https://www.tpex.org.tw/www/zh-tw/afterTrading/peQryDate
+    institutional: https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade
+    margin: https://www.tpex.org.tw/www/zh-tw/margin/balance
+    shareholding: https://www.tpex.org.tw/www/zh-tw/insti/qfii
+    sbl: https://www.tpex.org.tw/www/zh-tw/margin/sbl
+  actions:
+    twse:
+      dividend: https://www.twse.com.tw/rwd/zh/exRight/TWT49U
+      split: https://www.twse.com.tw/rwd/zh/change/TWTB8U
+      etf_split: https://www.twse.com.tw/rwd/zh/split/TWTCAU
+      capital_reduction: https://www.twse.com.tw/rwd/zh/reducation/TWTAUU
+    tpex:
+      dividend: https://www.tpex.org.tw/www/zh-tw/bulletin/exDailyQ
+      split: https://www.tpex.org.tw/www/zh-tw/bulletin/pvChgRslt
+      capital_reduction: https://www.tpex.org.tw/www/zh-tw/bulletin/revivt
 
 twse:
   verified: true   # 2026-11-08 probe 確認，2026-11-06 實際抓取全市場驗證
@@ -120,12 +113,21 @@ ai:
 # 明細：POST 列表每筆的 parameters → result.titles 與 result.data，取「說明」欄
 mops:
   verified: true
+  quarter: https://mopsov.twse.com.tw/server-java/t164sb01
+  revenue: https://mopsov.twse.com.tw/nas/t21/{market}/t21sc03_{year}_{month}_{part}.html
   announcements: https://mops.twse.com.tw/mops/api/t05st02
   announcement_detail: https://mops.twse.com.tw/mops/api/t05st02_detail
   page: https://mops.twse.com.tw/mops/#/web/t05st02
   max_details_per_run: 80      # 只有自選股的訊息才抓明細，每次上限
 
 http:
+  min_intervals:
+    mopsov.twse.com.tw: 3
+    www.twse.com.tw: 1.5
+    www.tpex.org.tw: 1.5
+    rate.bot.com.tw: 1
+    query1.finance.yahoo.com: 1
+    api.nasdaq.com: 1
   timeout_seconds: 30
   max_retries: 4
   backoff_base_seconds: 2

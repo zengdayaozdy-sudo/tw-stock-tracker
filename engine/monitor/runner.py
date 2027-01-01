@@ -101,7 +101,7 @@ def check_once(settings: Settings, repo: Repository, quotes, line, now: datetime
         hits.append({"stock_id": h["stock_id"], "name": meta.get(h["stock_id"], (None, None))[1], "price": q.price,
                      "source": q.source, "stop": stop, "avg_cost": h["avg_cost"], "shares": h["shares"],
                      "bearish": bearish,
-                     # 除權息當天早上 FinMind 參考價常還沒公布，停損無法先下調，提醒時標註避免誤判
+                     # 除權息當天早上 交易所參考價常還沒公布，停損無法先下調，提醒時標註避免誤判
                      "ex_dividend_unadjusted": h["stock_id"] in ex_today and not any(d == today for d, _f in events)})
     out: dict[str, Any] = {"checked": len(holdings), "quoted": len(prices), "alerts": [h["stock_id"] for h in hits]}
     if not hits:

@@ -438,14 +438,14 @@ export function registerTools(server: McpServer) {
     "get_system_status",
     {
       title: "系統狀態",
-      description: "取得方案模式與功能開關、最近排程紀錄（含失敗原因）、FinMind 每小時用量、盤中停損監控最後心跳。排查「今天怎麼沒有報告」時使用。",
+      description: "取得方案模式與功能開關、最近排程紀錄（含失敗原因）、各類股票資料涵蓋檔數與行情最新日期、盤中停損監控最後心跳。排查「今天怎麼沒有報告」時使用。",
       inputSchema: z.object({ days: z.number().int().min(1).max(14).default(3).describe("排程紀錄往回幾天") }),
       annotations: READ,
     },
     async ({ days }) => {
-      const [jobs, usage, heartbeat, { config, synced }] = await Promise.all([
+      const [jobs, coverage, heartbeat, { config, synced }] = await Promise.all([
         q.jobsRecent(days),
-        q.apiUsage("finmind", 24),
+        q.sourceCoverage(),
         q.lastHeartbeat("monitor_heartbeat"),
         q.runtimeConfig(),
       ]);
@@ -453,8 +453,7 @@ export function registerTools(server: McpServer) {
         plan: config.plan_label,
         config_synced: synced,
         features: config.features,
-        finmind_hourly_budget: config.finmind_hourly_budget,
-        finmind_usage_24h: plain(usage),
+        source_coverage: coverage,
         intraday_monitor_heartbeat: heartbeat,
         jobs: plain(jobs).map((j) => ({ ...j, detail: j.detail })),
       });

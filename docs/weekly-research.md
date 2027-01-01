@@ -2,7 +2,7 @@
 
 ## 回測怎麼跑
 
-Make 觸發「每週維護」且 main 執行成功後，GitHub Actions 會啟動「每週回測與向前驗證」。也能在 [Actions](https://github.com/zengdayaozdy-sudo/tw-stock-tracker/actions/workflows/research.yml) 手動啟動。排程獨立執行，只讀 Neon，不抓外部行情、不扣 FinMind 次數、不變更正式評分或交易參數。
+Make 觸發「每週維護」且 main 執行成功後，GitHub Actions 會啟動「每週回測與向前驗證」。也能在 [Actions](https://github.com/zengdayaozdy-sudo/tw-stock-tracker/actions/workflows/research.yml) 手動啟動。排程獨立執行，只讀 Neon，不抓外部行情、不變更正式評分或交易參數。
 
 本機設定好 DATABASE_URL 後執行以下指令。
 
@@ -20,12 +20,24 @@ python -m engine.backtest.weekly
 
 ## 免費台股資料的替換範圍
 
-| 資料 | 每日優先來源 | 缺漏處理 |
-|---|---|---|
-| 行情、估值、法人、融資券、借券 | [證交所](https://openapi.twse.com.tw/) 與 [櫃買中心](https://www.tpex.org.tw/openapi/) | 沿用原本完整性檢查，多年回補仍由 FinMind 提供 |
-| 月營收 | [上市彙總](https://data.gov.tw/dataset/18420) 及 [上櫃彙總](https://data.gov.tw/dataset/56510) | 只補最新一期，仟元換成元，公布日採出表日與次月 10 日較晚者。彙總表晚於個別公司公告，舊期缺漏或表尚未更新時逐檔查 FinMind |
-| 每日外資持股比例 | [上市個股持股統計](https://www.twse.com.tw/zh/trading/foreign/mi-qfiis.html) 及 [上櫃個股持股排行](https://www.tpex.org.tw/zh-tw/mainboard/trading/major-institutional/stock-ocfi.html) | 只採當日資料，排除持股比率超出 0–100% 的列。歷史不足或週一發現近 10 天缺漏時由 FinMind 補齊 |
-| 0050 收盤價 | [證交所個股日成交資訊](https://www.twse.com.tw/zh/trading/historical/stock-day.html) | 按月讀取缺少的交易日，另外用公司行動資料還原 |
-| 外資台指期淨未平倉 | [期交所 OpenAPI](https://openapi.taifex.com.tw/) | 僅取臺股期貨外資及陸資，多方減空方須等於淨額。與 0050 相同，缺口超過 31 天、官方資料不全或日期不同，改用 FinMind |
+以下資料無須申請行情 API 金鑰。官方網站上的 JSON、CSV、HTML 或 iXBRL 檔案都可能改版，未提供無限流量或服務可用性保證。來源設定在 `config/sources.yaml`。
 
-以上官方介面實測不需金鑰。優先批次抓取並重用資料庫內的資料，沒有假設無限流量。證交所網站的 JSON 查詢介面可能異動。季報、除權息與分割減資參考價、歷史補檔、費半、台積電 ADR 及美元兌台幣即期中價仍依賴 FinMind。期交所的外幣參考匯率與目前的即期中價定義不同，沒有混接。[FinLab 免費版](https://finlab.finance/data) 的台股歷史截止於 2023 年底，無法涵蓋目前的完整期間。
+| 資料 | 主要來源 | 核對及缺漏處理 |
+|---|---|---|
+| 交易日、行情、估值、三大法人、融資券、借券 | [證交所](https://openapi.twse.com.tw/) 與 [櫃買中心](https://www.tpex.org.tw/openapi/) | 歷史整批日報按市場及日期下載。成交量、法人及借券用股，融資融券用張。[上市](https://www.twse.com.tw/zh/trading/margin/twt93u.html)與[上櫃借券](https://www.tpex.org.tw/zh-tw/mainboard/trading/margin-trading/sbl.html)依前日餘額、賣出、還券與調整數核對。 |
+| 外資持股比例 | [上市統計](https://www.twse.com.tw/zh/trading/foreign/mi-qfiis.html) 及 [上櫃排行](https://www.tpex.org.tw/zh-tw/mainboard/trading/major-institutional/stock-ocfi.html) | 每日修補最近十個日曆日，核對實際交易日及 0–100% 範圍。 |
+| 月營收 | [上市彙總](https://data.gov.tw/dataset/18420)、[上櫃彙總](https://data.gov.tw/dataset/56510) 與[公開資訊觀測站](https://mops.twse.com.tw/) | 當期彙總採出表日和次月 10 日較晚者。歷史按市場及年月讀取國內外公司分表，金額從仟元轉為元。 |
+| 季報 | [公開資訊觀測站 iXBRL](https://academy.twse.com.tw/page/library/tips/6.html) | 逐公司核對年、季、科目、期間及單位。先查合併，無申報才查個別。第四季損益以全年減前三季累計，EPS 也採差額估算，股本變動或四捨五入可能造成差異。資產負債表直接取期末值。 |
+| 公司行動、0050 | [上市每日行情](https://www.twse.com.tw/zh/trading/historical/stock-day.html)、[ETF 分割](https://www.twse.com.tw/zh/announcement/split/twtcau.html)及[櫃買除權息](https://www.tpex.org.tw/zh-tw/announce/market/ex/cal.html) | 依當日公告的前收盤與參考價還原除權息、分割和減資。0050 收盤按月查詢，實際停牌日不補虛構成交價。 |
+| 外資台指期淨未平倉 | [期交所 OpenAPI](https://openapi.taifex.com.tw/) | 僅取臺股期貨的外資及陸資，核對多方減空方。漏抓時使用[公開歷史彙整](https://github.com/optoptoptopt/taiwan-futures-daily)，至少要有一天和已知資料重疊，重疊值須全部一致。 |
+| 美元兌台幣 | [臺灣銀行歷史牌告](https://rate.bot.com.tw/xrt/history) | 取美元即期買賣中價。任一側缺值就略過。 |
+| 費半與台積電 ADR | [Nasdaq SOX](https://www.nasdaq.com/market-activity/index/sox/historical)、[Nasdaq TSM](https://www.nasdaq.com/market-activity/stocks/tsm/historical) | [Yahoo Finance](https://finance.yahoo.com/quote/TSM/history/) 為備援，費半另有 [FRED](https://fred.stlouisfed.org/series/NASDAQSOX)。按紐約交易日記錄原始收盤價，台股燈號只使用當日以前的美股資料。 |
+| 股權分散與盤中報價 | [集保](https://www.tdcc.com.tw/) 與[證交所 MIS](https://mis.twse.com.tw/) | 集保每週累積，盤中報價仍可能延遲。 |
+
+### 歷史回補與限制
+
+- 新增自選股即使有足夠的股價歷史，仍會檢查是否缺少較早的營收與季報。由每日主流程的 `backfill-new` 逐批處理，手動 `backfill --years 5` 可執行更長時間。兩者的進度分別存在 `settings`，每次依相同清單與年數接續。先抓近期財報、籌碼、年線，再補其餘歷史。網站「系統狀態」可看涵蓋檔數、回補待辦與市場指標日期。
+- 交易所、台銀與公開資訊觀測站均有請求間隔。股價或籌碼停止公布，或欄位無法確認時，保留缺值及警告。已存的歷史觀測不因切換來源被替換。
+- 台銀按月下載限最近三年，期交所 OpenAPI 只有最近一日，備援歷史從 2026-05-25 起。現有資料庫有更早的觀測，重建資料庫時須保留[匯出與還原備份](runbook.md#8-備份與資料)。不可將其他匯率口徑混入即期中價。
+- 歷史營收與季報可能包含重編。原始申報時間不可得時，月報採次月 10 日，季報沿用系統可用日 5/15、8/14、11/14 及次年 3/31，遇實際延遲申報仍可能有偏差。不同產業欠缺相同科目時留空。股東權益報酬率需要連續四季稅後淨利，金融業歷史資料的 `IncomeAfterTax` 和 `IncomeAfterTaxes` 視為同一科目。
+- Finnhub 另提供國際新聞與美股財報行事曆，使用原有的選用設定，與這批台股資料無關。

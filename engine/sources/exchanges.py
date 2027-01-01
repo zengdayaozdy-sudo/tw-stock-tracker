@@ -1,6 +1,6 @@
 """證交所（上市）與櫃買中心（上櫃）免費公開資料。
 
-全市場一次抓取，不受 FinMind 額度限制。官方欄位偶有改名，
+全市場一次抓取。官方欄位偶有改名，
 解析時用 `pick` 依序嘗試多個名稱；欄位須以 `engine.cli probe` 在 GitHub Actions 實測確認。
 """
 
@@ -74,6 +74,24 @@ def _is_common_stock(code: str | None) -> bool:
     return bool(code) and len(code) == 4 and code.isdigit() and not code.startswith("0")
 
 
+def _sbl_balance(fields: list[str], raw: list, market: str) -> int | None:
+    # 上櫃先列融券再列借券，兩欄同名。借券在「當日還券」之後，單位為股。
+    cols = [i for i, f in enumerate(fields) if f == "當日餘額"]
+    if len(cols) != (2 if market == "tpex" else 1) or "當日還券" not in fields[:cols[-1]]:
+        raise SourceError("借券賣出餘額欄位異動")
+    balance = to_int(raw[cols[-1]])
+    # 直接核對日報內的股數等式，避免同名欄位調換而誤取融券餘額。
+    end = cols[-1]
+    if end >= 4 and fields[end-4:end-1] == ["前日餘額", "當日賣出", "當日還券"]:
+        previous, sold, returned, delta = (to_int(x) for x in raw[end-4:end])
+        if None not in (previous, sold, returned, delta, balance) and previous + sold - returned + delta != balance:
+            # 例如終止上市的股票餘額歸零。略過該股票，其他列仍可驗證。
+            return None
+    if balance is not None and balance < 0:
+        raise SourceError("借券賣出餘額不可為負")
+    return balance
+
+
 @dataclass
 class ExchangeClient:
     settings: Settings
@@ -97,6 +115,8 @@ class ExchangeClient:
         except SourceError:
             return None
         if not isinstance(payload, dict) or payload.get("stat") not in (None, "OK"):
+            return None
+        if parse_tw_date(payload.get("date")) != trade_date:
             return None
         if table_title:
             for t in payload.get("tables") or []:
@@ -124,7 +144,9 @@ class ExchangeClient:
             code = str(pick(r, "Code", "證券代號") or "").strip()
             if not _is_common_stock(code):
                 continue
-            d = twse_date or parse_tw_date(pick(r, "Date", "日期")) or trade_date
+            d = twse_date or parse_tw_date(pick(r, "Date", "日期"))
+            if d is None:
+                continue
             out.append(
                 {
                     "stock_id": code,
@@ -143,7 +165,9 @@ class ExchangeClient:
             code = pick(r, "SecuritiesCompanyCode", "Code", "代號")
             if not _is_common_stock(code):
                 continue
-            d = parse_tw_date(pick(r, "Date", "資料日期")) or trade_date
+            d = parse_tw_date(pick(r, "Date", "資料日期"))
+            if d is None:
+                continue
             out.append(
                 {
                     "stock_id": code,
@@ -227,6 +251,8 @@ class ExchangeClient:
         payload = self.raw("twse", "institutional", date=trade_date.strftime("%Y%m%d"))
         if isinstance(payload, dict) and payload.get("stat") not in (None, "OK"):
             raise SourceError(f"證交所三大法人：{payload.get('stat')}")
+        if parse_tw_date(payload.get("date")) != trade_date:
+            raise SourceError("證交所三大法人日期不符")
         for r in _table(payload):
             code = str(_col(r, "證券代號") or "").strip()
             if not _is_common_stock(code):
@@ -241,13 +267,15 @@ class ExchangeClient:
                 }
             )
         for r in _rows(self.raw("tpex", "institutional")):
+            if parse_tw_date(r.get("Date")) != trade_date:
+                continue
             code = pick(r, "SecuritiesCompanyCode", "Code")
             if not _is_common_stock(code):
                 continue
             out.append(
                 {
                     "stock_id": code,
-                    "date": parse_tw_date(pick(r, "Date")) or trade_date,
+                    "date": trade_date,
                     "foreign_net": to_int(
                         pick(r, "Foreign Investors include Mainland Area Investors (Foreign Dealers excluded)-Difference")
                         or _col(r, "foreign", "difference", exclude=("dealer", "total"))
@@ -324,18 +352,21 @@ class ExchangeClient:
         ymd = trade_date.strftime("%Y%m%d")
         if isinstance(payload, dict) and payload.get("stat") == "OK" and str(payload.get("date")) == ymd:
             fields = payload.get("fields") or []
-            if "當日餘額" in fields:
-                idx = fields.index("當日餘額")
-                for row in payload.get("data") or []:
-                    code = str(row[0]).strip()
-                    if _is_common_stock(code) and len(row) > idx:
-                        out.append({"stock_id": code, "date": trade_date, "sbl_balance": to_int(row[idx])})
+            for row in payload.get("data") or []:
+                if not row or len(row) < len(fields):
+                    continue
+                code = str(row[0]).strip()
+                if _is_common_stock(code):
+                    balance = _sbl_balance(fields, row, "twse")
+                    if balance is not None:
+                        out.append({"stock_id": code, "date": trade_date, "sbl_balance": balance})
         for r in _rows(self.raw("tpex", "sbl")):
             code = str(pick(r, "SecuritiesCompanyCode") or "").strip()
             if not _is_common_stock(code) or parse_tw_date(pick(r, "Date")) != trade_date:
                 continue
-            out.append({"stock_id": code, "date": trade_date,
-                        "sbl_balance": to_int(pick(r, "SecuritiesBorrowingBalanceOfTheMarketDay"))})
+            balance = to_int(pick(r, "SecuritiesBorrowingBalanceOfTheMarketDay"))
+            if balance is not None and balance >= 0:
+                out.append({"stock_id": code, "date": trade_date, "sbl_balance": balance})
         return out
 
     # ---------- 董監質押比 ----------

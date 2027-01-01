@@ -23,7 +23,6 @@ from engine.filters.market_light import (
     twd_trend,
 )
 from engine.filters.news import dedup_key, news_flags, parse_rss
-from engine.sources import finmind as fm
 from engine.sources.common import HttpClient
 from engine.sources.exchanges import ExchangeClient, _in_period
 
@@ -468,21 +467,6 @@ def test_market_turnover_and_institutional_amount_parsing():
         {"series": "inst_dealer", "date": d, "value": -2980767002 - 3560201288},
     ]
     assert _exchange({"BFI82U": {"stat": "很抱歉，沒有符合條件的資料!"}}).institutional_amount(d) == []
-
-
-def test_finmind_market_parsers():
-    us = fm.parse_us_close([{"date": "2026-11-06", "stock_id": "^SOX", "Close": 9390.25}], "sox")
-    assert us == [{"series": "sox", "date": date(2026, 11, 6), "value": 9390.25}]
-    fx = fm.parse_exchange_rate([{"date": "2026-11-06", "spot_buy": 32.72, "spot_sell": 32.82},
-                                 {"date": "2026-11-07", "spot_buy": "-", "spot_sell": 0}])
-    assert len(fx) == 1 and fx[0]["value"] == pytest.approx(32.77)
-    oi = fm.parse_foreign_futures_oi([
-        {"date": "2026-11-06", "institutional_investors": "外資", "long_open_interest_balance_volume": 15873,
-         "short_open_interest_balance_volume": 115803},
-        {"date": "2026-11-06", "institutional_investors": "投信", "long_open_interest_balance_volume": 1,
-         "short_open_interest_balance_volume": 2},
-    ])
-    assert oi == [{"series": "foreign_tx_oi", "date": date(2026, 11, 6), "value": -99930}]
 
 
 MOPS_LIST = {"code": 200, "message": "查詢成功", "result": {"titles": [], "data": [

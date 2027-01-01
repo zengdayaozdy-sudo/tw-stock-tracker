@@ -15,13 +15,14 @@ import pandas as pd
 
 DAILY, MONTHLY, QUARTERLY = "daily", "monthly", "quarterly"
 
-# FinMind 財報欄位名稱（type）候選，依序嘗試；實際名稱以 probe 確認
+# 財報指標別名，保留舊資料與公開資訊觀測站的欄位相容性
 METRIC_KEYS = {
     "eps": ("EPS",),
     "revenue": ("Revenue", "OperatingRevenue"),
     "gross_profit": ("GrossProfit",),
     "operating_income": ("OperatingIncome",),
-    "net_income": ("IncomeAfterTaxes", "EquityAttributableToOwnersOfParent", "TotalConsolidatedProfitForThePeriod"),
+    # 金融業舊季報的科目用單數。母公司權益及綜合損益均不能代替稅後淨利。
+    "net_income": ("IncomeAfterTaxes", "IncomeAfterTax"),
     "equity": ("Equity", "EquityAttributableToOwnersOfParent_per", "TotalEquity"),
     "liabilities": ("Liabilities", "TotalLiabilities"),
     "assets": ("TotalAssets",),
@@ -279,8 +280,13 @@ def fundamental(financials: pd.DataFrame, valuations: pd.DataFrame, as_of: date,
             a, b = get[num][p], get[den][p]
             return None if a is None or not b else a / b * 100
 
+        def prev_q(p: str, n: int) -> str:
+            y, qn = int(p[:4]), int(p[-1])
+            idx = y * 4 + qn - 1 - n
+            return f"{idx // 4}Q{idx % 4 + 1}"
+
         eps_growth, margin_trend, roe, debt = {}, {}, {}, {}
-        for i, p in enumerate(periods):
+        for p in periods:
             py = _shift_period(p, -1)
             eps_growth[p] = _growth(get["eps"][p], get["eps"].get(py))
             if py in q:
@@ -289,9 +295,8 @@ def fundamental(financials: pd.DataFrame, valuations: pd.DataFrame, as_of: date,
                 ]
                 diffs = [x - y for x, y in parts if x is not None and y is not None]
                 margin_trend[p] = sum(diffs) if diffs else None
-            last4 = periods[max(0, i - 3): i + 1]
-            incomes = [get["net_income"][x] for x in last4]
-            if len(last4) == 4 and None not in incomes and get["equity"][p]:
+            incomes = [get["net_income"].get(prev_q(p, n)) for n in range(4)]
+            if None not in incomes and get["equity"][p]:
                 roe[p] = sum(incomes) / get["equity"][p] * 100
             debt[p] = ratio("liabilities", "assets", p)
         # 財報驚喜（標準化未預期盈餘 SUE）：EPS 年增差額相對過去 8 季差額的波動
@@ -307,11 +312,6 @@ def fundamental(financials: pd.DataFrame, valuations: pd.DataFrame, as_of: date,
         out["earnings_surprise"] = Indicator(_by_publish(sue, pub), QUARTERLY)
 
         # 近四季 EPS 年增率（本益成長比用）
-        def prev_q(p: str, n: int) -> str:
-            y, qn = int(p[:4]), int(p[-1])
-            idx = y * 4 + qn - 1 - n
-            return f"{idx // 4}Q{idx % 4 + 1}"
-
         ttm = {}
         for p in periods:
             vals = [get["eps"].get(prev_q(p, n)) for n in range(4)]

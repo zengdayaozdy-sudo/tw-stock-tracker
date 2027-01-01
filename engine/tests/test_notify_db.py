@@ -58,15 +58,15 @@ def test_alert_scenarios(repo):
 
     _log(repo.conn, "fetch", AS_OF, detail={"quality": {"ok": False, "errors": ["缺少 3 檔股價：1101"]}})
     _log(repo.conn, "news", AS_OF, status="failed", detail={"error": "連線逾時"})
+    _log(repo.conn, "filters", AS_OF, detail={"warnings": ["期貨歷史資料無法核對"]})
     with repo.conn.cursor() as cur:
-        cur.execute("INSERT INTO api_usage VALUES ('finmind', %s, 540)", (datetime(2026, 11, 6, 15, 0, tzinfo=TZ),))
         cur.execute("INSERT INTO job_logs (job, status, started_at) VALUES ('monitor_heartbeat', 'heartbeat', %s)",
                     (datetime(2026, 11, 6, 10, 5, tzinfo=TZ),))
     repo.conn.commit()
     alerts = collect_alerts(settings, repo, AS_OF, AFTER_CLOSE)
     assert alerts[0] == "資料完整性檢查未通過，今日暫停訊號：缺少 3 檔股價：1101"
     assert "消息面排雷步驟失敗：連線逾時" in alerts
-    assert any(a.startswith("FinMind 額度用盡：15 時已用 540 次") for a in alerts)
+    assert "濾網有 1 項資料缺漏，期貨歷史資料無法核對" in alerts
     assert "盤中停損監控可能已停止：最後心跳 11/06 10:05" in alerts
 
     # 前一個交易日完全沒跑

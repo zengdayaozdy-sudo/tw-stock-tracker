@@ -1,14 +1,11 @@
 """盤中即時報價。
 
-免費模式：證交所基本市況報導（mis.twse.com.tw，可能延遲數秒）。最近成交價 z 為「-」
+證交所基本市況報導（mis.twse.com.tw，可能延遲數秒）。最近成交價 z 為「-」
 （最近一次撮合沒有成交）時改用最佳買價，也就是當下實際賣得掉的價格。
-付費模式（finmind_realtime）：FinMind 即時報價端點與方案尚待確認（docs/open-questions.md #2），
-確認前一律使用證交所資料，不憑記憶寫死端點。
 """
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -16,7 +13,6 @@ from typing import Any
 from engine.config import TZ, Settings
 from engine.sources.common import HttpClient, to_number
 
-log = logging.getLogger(__name__)
 EXCHANGE_PREFIX = {"twse": "tse", "tpex": "otc"}
 
 
@@ -75,6 +71,4 @@ class TwseRealtimeQuotes:
 
 
 def create_quotes(settings: Settings, http: HttpClient) -> TwseRealtimeQuotes:
-    if settings.enabled("finmind_realtime"):
-        log.warning("FinMind 即時報價端點尚待確認，暫用證交所即時行情")
     return TwseRealtimeQuotes(settings, http)

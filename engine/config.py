@@ -1,7 +1,7 @@
 """設定檔載入與方案功能開關。
 
 程式各處只透過 `Settings.enabled(feature)` 判斷功能是否可用，
-不直接比對方案名稱，升級方案時只需修改環境變數 PLAN。
+不直接比對方案名稱，切換追蹤範圍時只需修改環境變數 PLAN。
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ class Settings:
     unlock_hints: dict[str, str] = field(default_factory=dict)
 
     def unlock_hint(self, feature: str) -> str:
-        return self.unlock_hints.get(feature, "升級 FinMind 方案後可用")
+        return self.unlock_hints.get(feature, "切換至全市場模式後可用")
 
     def enabled(self, feature: str) -> bool:
         if feature not in self.all_features:

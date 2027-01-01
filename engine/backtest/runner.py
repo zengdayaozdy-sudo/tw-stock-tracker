@@ -267,28 +267,30 @@ def run_backtest(settings: Settings, repo: Repository, period: str = "tune", end
 
 # ---------- 回測資料 ----------
 
-def refresh_history(settings: Settings, repo: Repository, exchange, finmind, years: int, end: date) -> dict[str, int]:
-    """回測需要較長的大盤時間序列：加權指數（證交所，每月一次）與 FinMind 序列（各一次）。"""
-    from engine.filters.runner import FINMIND_SERIES
+def refresh_history(settings: Settings, repo: Repository, exchange, years: int, end: date) -> dict:
+    """更新加權指數、燈號序列及自選股與 0050 的除權息／分割／減資參考價。"""
     from engine.pipeline import refresh_adjustments
-    from engine.sources import finmind as fm
+    from engine.sources.markets import SERIES, missing_points
 
     start = end.replace(year=end.year - years, day=1)
-    counts: dict[str, int] = {}
-    rows: list[dict] = []
+    warnings: list[str] = []
+    counts = {}
+    rows = []
     month = start
     while month <= end:
-        rows += exchange.taiex_month(month)
+        rows += [row for row in exchange.taiex_month(month) if start <= row["date"] <= end]
         month = (month + timedelta(days=32)).replace(day=1)
-    counts["taiex"] = repo.upsert("market_series", rows)
-    for series, dataset, data_id, parse in FINMIND_SERIES:
-        counts[series] = repo.upsert("market_series", parse(finmind.fetch(dataset, data_id, start, end)))
-    # 0050 的除息與分割，用來計算含息報酬
-    for kind, key in fm.ADJUSTMENT_DATASETS.items():
-        counts[f"0050_{kind}"] = repo.upsert("price_adjustments",
-                                             fm.parse_adjustments(finmind.fetch(key, "0050", start, end), kind))
-    # 自選股（或全市場）缺少的除權息參考價
-    ids, _w = universe_for_backtest(settings, repo)
-    counts["adjustments"] = refresh_adjustments(repo, finmind, ids, end, force=True)
+    counts["taiex"] = repo.upsert("market_series", rows, missing_only=True)
     repo.conn.commit()
-    return counts
+    for series in SERIES:
+        try:
+            rows = missing_points(repo, exchange, series, start, end, warnings)
+        except (RuntimeError, ValueError, TypeError, KeyError, IndexError) as exc:
+            warnings.append(f"{series} 資料讀取失敗 {exc}")
+            continue
+        counts[series] = repo.upsert("market_series", rows, missing_only=True)
+        repo.conn.commit()
+    ids, _w = universe_for_backtest(settings, repo)
+    counts["adjustments"] = refresh_adjustments(repo, exchange, [*ids, "0050"], start, end, warnings)
+    repo.conn.commit()
+    return {**counts, "warnings": warnings}

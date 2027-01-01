@@ -158,18 +158,16 @@ def test_adjust_prices_back_adjusts_only_history():
     assert adjust_prices(p, None) is p
 
 
-def test_finmind_zero_price_rows_skipped_and_adjustments_parsed():
-    from engine.sources import finmind as fm
+def test_zero_price_rows_skipped_and_adjustments_parsed():
+    from engine.sources.archive import parse_actions, parse_daily
 
-    rows = [{"stock_id": "2317", "date": "2025-07-30", "open": 0, "max": 0, "min": 0, "close": 0,
-             "Trading_Volume": 0, "Trading_money": 0},
-            {"stock_id": "2317", "date": "2025-07-31", "open": 160, "max": 162, "min": 159, "close": 161,
-             "Trading_Volume": 100, "Trading_money": 16100}]
-    assert [r["date"] for r in fm.parse_prices(rows)] == [date(2025, 7, 31)]
-    adj = fm.parse_adjustments([
-        {"date": "2026-06-11", "stock_id": "2330", "before_price": 2255.0, "after_price": 2248.99},
-        {"date": "2026-06-12", "stock_id": "2330", "before_price": 10.0, "after_price": 10.0},   # 無變動略過
-    ], "dividend")
+    day = date(2025, 7, 31)
+    daily = {"stat": "OK", "date": "20250731", "tables": [{"title": "每日收盤行情",
+             "fields": ["證券代號", "收盤價"], "data": [["2317", "161"], ["2330", "0"]]}]}
+    assert [r["stock_id"] for r in parse_daily(daily, "twse", "prices", day)] == ["2317"]
+    adj = parse_actions({"stat": "OK", "fields": ["資料日期", "股票代號", "除權息前收盤價", "除權息參考價"],
+                         "data": [["115年06月11日", "2330", 2255.0, 2248.99], ["115年06月12日", "2330", 10, 10]]},
+                        "dividend", day, date(2026, 6, 12), {"2330"})
     assert adj == [{"stock_id": "2330", "date": date(2026, 6, 11), "kind": "dividend",
                     "before_price": 2255.0, "after_price": 2248.99}]
 

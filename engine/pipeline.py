@@ -1,9 +1,4 @@
-"""收盤後資料抓取流程（第 4 節步驟 1–2）。
-
-免費模式：證交所／櫃買公開資料抓全市場行情、估值、法人、融資券（不耗 FinMind 額度），
-FinMind 只用來補自選股的財報、月營收與歷史資料。
-付費模式：以 feature flag 決定是否改用 FinMind 全市場資料。
-"""
+"""收盤後的台股公開資料更新、品質檢查與缺漏修復。"""
 
 from __future__ import annotations
 
@@ -14,11 +9,9 @@ from datetime import date, timedelta
 from engine.config import Settings
 from engine.quality import QualityReport, check_chips, check_price_jumps, check_prices
 from engine.repository import Repository
-from engine.sources import finmind as fm
-from engine.sources import official
+from engine.sources import archive, official, statements
 from engine.sources.common import SourceError
 from engine.sources.exchanges import ExchangeClient
-from engine.sources.finmind import FinMindClient
 
 log = logging.getLogger(__name__)
 
@@ -31,7 +24,6 @@ class FetchResult:
     market_open: bool = True
     counts: dict[str, int] = field(default_factory=dict)
     quality: QualityReport = field(default_factory=QualityReport)
-    finmind_calls: int = 0
 
     def to_dict(self) -> dict:
         return {
@@ -39,7 +31,6 @@ class FetchResult:
             "market_open": self.market_open,
             "counts": self.counts,
             "quality": self.quality.to_dict(),
-            "finmind_calls": self.finmind_calls,
         }
 
 
@@ -57,7 +48,7 @@ def universe(settings: Settings, repo: Repository) -> list[str]:
 
 
 def fetch_daily(
-    settings: Settings, repo: Repository, exchange: ExchangeClient, finmind: FinMindClient, trade_date: date
+    settings: Settings, repo: Repository, exchange: ExchangeClient, trade_date: date
 ) -> FetchResult:
     result = FetchResult(trade_date)
     if trade_date.weekday() >= 5:
@@ -72,7 +63,7 @@ def fetch_daily(
         m = r["market"]
         if m not in latest_by_market or r["date"] > latest_by_market[m]:
             latest_by_market[m] = r["date"]
-    stale = [m for m in ("twse", "tpex") if latest_by_market.get(m, date.min) < trade_date]
+    stale = [m for m in ("twse", "tpex") if latest_by_market.get(m) != trade_date]
     if stale:
         # 官方最新資料不是今天：休市日，或其中一個市場尚未更新
         result.market_open = False
@@ -96,10 +87,10 @@ def fetch_daily(
 
     # 2. 估值、法人、融資券（免費，全市場）
     known = repo.known_stock_ids()
-    valuations = [r for r in exchange.valuations(trade_date) if r["stock_id"] in known]
+    valuations = [r for r in exchange.valuations(trade_date) if r["stock_id"] in known and r["date"] == trade_date]
     result.counts["valuations"] = repo.upsert("valuations", valuations)
 
-    inst = [r for r in exchange.institutional(trade_date) if r["stock_id"] in known]
+    inst = [r for r in exchange.institutional(trade_date) if r["stock_id"] in known and r["date"] == trade_date]
     result.counts["institutional"] = repo.upsert_chips(inst)
     _merge(result.quality, check_chips(inst, ids, "三大法人"))
 
@@ -135,25 +126,14 @@ def fetch_daily(
     except Exception as e:  # 公告格式異動不影響主流程
         result.quality.warnings.append(f"處置／注意／全額交割股抓取失敗：{e}")
 
-    # 4. 月營收、外資持股優先取交易所彙總，缺漏和長期歷史再逐檔補。
-    before = finmind.quota.calls_this_hour
-    result.counts["financials"] = refresh_financials(repo, finmind, ids, trade_date, exchange)
-    covered = set()
-    for market in ("twse", "tpex"):
-        try:
-            rows = [r for r in official.foreign_holdings(exchange, market, trade_date) if r["stock_id"] in ids]
-        except (SourceError, ValueError, KeyError, AttributeError, TypeError) as e:
-            result.quality.warnings.append(f"{market} 外資持股抓取失敗：{e}")
-            continue
-        covered.update(r["stock_id"] for r in rows)
-        result.counts[f"foreign_holding_{market}"] = repo.upsert_chips(rows)
-    result.counts["shareholding"] = len(covered) + refresh_shareholding(repo, finmind, ids, trade_date, covered)
-    result.counts["sbl_history"] = refresh_sbl_history(repo, finmind, ids, trade_date)
-    result.finmind_calls = finmind.quota.calls_this_hour - before
+    # 4. 月營收與季報、外資持股與近期籌碼缺口
+    warnings = result.quality.warnings
+    result.counts["financials"] = refresh_financials(repo, exchange, ids, trade_date, warnings)
+    result.counts.update(refresh_chips(repo, exchange, ids, trade_date, warnings))
 
-    # 5. 除權息、分割、減資參考價（只抓最近有除權息事件的股票）
-    result.counts["adjustments"] = refresh_adjustments(repo, finmind, ids, trade_date)
-    result.finmind_calls = finmind.quota.calls_this_hour - before
+    # 5. 參考價也包含績效比較基準 0050，避免分割誤算跌幅。
+    result.counts["adjustments"] = refresh_adjustments(
+        repo, exchange, [*ids, "0050"], trade_date - timedelta(days=14), trade_date, warnings)
 
     # 6. 跳空檢查（警告）
     yesterday = _previous_closes(repo, ids, trade_date)
@@ -198,132 +178,137 @@ def expected_quarter_period(today: date) -> str:
     return latest
 
 
-def refresh_financials(repo: Repository, finmind: FinMindClient, ids: list[str], today: date,
-                       exchange: ExchangeClient | None = None) -> int:
-    count = 0
-    want_month = expected_revenue_period(today)
-    want_quarter = expected_quarter_period(today)
-    prev_month = expected_revenue_period(today.replace(day=1) - timedelta(days=1))
-    latest = {sid: repo.latest_period(sid, "month") or "" for sid in ids}
-    bulk = {}
-    if exchange and prev_month in latest.values():
+DATA_ERRORS = (SourceError, ValueError, KeyError, TypeError, AttributeError, IndexError)
+
+
+def missing_financials(repo, ids: list[str], kind: str, period: str) -> set[str]:
+    with repo.conn.cursor() as cur:
+        cur.execute(
+            "SELECT stock_id FROM financials WHERE stock_id = ANY(%s) AND period_type = %s AND period = %s "
+            "AND CASE WHEN period_type='month' THEN metrics->>'revenue' IS NOT NULL "
+            "ELSE metrics->>'EPS' IS NOT NULL AND metrics->>'TotalAssets' IS NOT NULL "
+            "AND COALESCE(metrics->>'IncomeAfterTaxes',metrics->>'IncomeAfterTax') IS NOT NULL END",
+            (ids, kind, period))
+        return set(ids) - {r[0] for r in cur.fetchall()}
+
+
+def fill_month(repo, exchange, markets: dict[str, str], month: date, today: date, warnings: list[str],
+               *, latest: bool = False) -> int:
+    period = month.strftime("%Y-%m")
+    missing = missing_financials(repo, list(markets), "month", period)
+    rows = {}
+    if latest and missing:
         try:
-            bulk = official.monthly_revenue(exchange, today, want_month)
-        except (SourceError, ValueError, KeyError, AttributeError, TypeError) as e:
-            log.warning("官方月營收無法讀取，改用逐檔回補：%s", e)
-    for sid in ids:
-        if latest[sid] == prev_month and sid in bulk:
-            count += repo.upsert("financials", [bulk[sid]])
-        elif latest[sid] < want_month:
-            rows = finmind.fetch("month_revenue", sid, today - timedelta(days=120))
-            count += repo.upsert("financials", fm.parse_month_revenue(rows))
-        if (repo.latest_period(sid, "quarter") or "") < want_quarter:
-            rows = finmind.fetch("income_statement", sid, today - timedelta(days=400))
-            rows += finmind.fetch("balance_sheet", sid, today - timedelta(days=400))
-            count += repo.upsert("financials", fm.parse_statements(rows))
-    return count
+            rows = {s: r for s, r in official.monthly_revenue(exchange, today, period).items() if s in missing}
+        except DATA_ERRORS as exc:
+            warnings.append(f"{period} 營收彙總讀取失敗 {exc}")
+    if statements.revenue_published_date(month.year, month.month) <= today:
+        for m in ("twse", "tpex"):
+            wanted = {sid for sid in missing if markets[sid] == m} - rows.keys()
+            for part in (0, 1):
+                if not wanted:
+                    break
+                try:
+                    data = statements.revenue_archive(exchange, m, month, part)
+                    rows.update({r["stock_id"]: r for r in data if r["stock_id"] in wanted})
+                    wanted -= rows.keys()
+                except DATA_ERRORS as exc:
+                    warnings.append(f"{m} {period} 月營收第 {part+1} 表讀取失敗 {exc}")
+            if wanted:
+                warnings.append(f"{m} {period} 還有 {len(wanted)} 檔無月營收")
+    return repo.upsert("financials", rows.values(), missing_only=True)
 
 
-def refresh_adjustments(repo: Repository, finmind: FinMindClient, ids: list[str], today: date,
-                        force: bool = False) -> int:
-    """最近 5 天內有除權息事件，或每週一，才抓參考價（每檔 3 次 FinMind 呼叫）。"""
+def refresh_financials(repo: Repository, exchange: ExchangeClient, ids: list[str], today: date,
+                       warnings: list[str]) -> int:
     if not ids:
         return 0
-    if not force and today.weekday() != 0:
-        with repo.conn.cursor() as cur:
-            cur.execute("SELECT DISTINCT stock_id FROM events WHERE stock_id = ANY(%s) AND event_type = '除權息' "
-                        "AND date BETWEEN %s AND %s", (ids, today - timedelta(days=5), today))
-            ids = [r[0] for r in cur.fetchall()]
-    count = 0
-    start = today - timedelta(days=30 if not force else 365 * 6)
-    for sid in ids:
-        for kind, key in fm.ADJUSTMENT_DATASETS.items():
-            count += repo.upsert("price_adjustments", fm.parse_adjustments(finmind.fetch(key, sid, start), kind))
-    return count
-
-
-SHAREHOLDING_MIN_DAYS = 30     # 外資持股變化需要至少 20 個交易日的歷史
-SHAREHOLDING_HISTORY_DAYS = 400
-
-
-def refresh_shareholding(repo: Repository, finmind: FinMindClient, ids: list[str], today: date,
-                         covered: set[str] | None = None) -> int:
-    """外資持股比例：歷史不足的股票一次補一年（任何一天都會補），其餘每週一補最近 10 天。
-
-    原本只在週一抓最近 10 天，新加入的股票要一個多月才有足夠歷史，外資持股變化指標一直以中性分計。
-    """
-    have = repo.holding_history_days(ids)
-    # 週一檢查近期是否漏抓（例如櫃買較晚更新），只有完整覆蓋的股票可跳過逐檔回補。
-    complete = set()
-    if covered and today.weekday() == 0:
-        with repo.conn.cursor() as cur:
-            cur.execute(
-                "SELECT p.stock_id FROM daily_prices p LEFT JOIN chips c USING (stock_id, date) "
-                "WHERE p.stock_id = ANY(%s) AND p.date BETWEEN %s AND %s AND p.close IS NOT NULL "
-                "GROUP BY p.stock_id HAVING bool_and(c.foreign_holding_pct IS NOT NULL)",
-                (sorted(covered), today - timedelta(days=10), today))
-            complete = {sid for sid, in cur.fetchall()}
-    count = 0
-    for sid in ids:
-        if have.get(sid, 0) < SHAREHOLDING_MIN_DAYS:
-            start = today - timedelta(days=SHAREHOLDING_HISTORY_DAYS)
-        elif today.weekday() == 0 and sid not in complete:
-            start = today - timedelta(days=10)
-        else:
+    markets = repo.stock_markets(ids)
+    month = (today.replace(day=1) - timedelta(days=1)).replace(day=1)
+    count = fill_month(repo, exchange, markets, month, today, warnings, latest=True)
+    previous = (month - timedelta(days=1)).replace(day=1)
+    count += fill_month(repo, exchange, markets, previous, today, warnings)
+    want = expected_quarter_period(today)
+    todo = sorted(missing_financials(repo, ids, "quarter", want))
+    # 晚公告的公司不阻擋其餘公司，隔天更換取件起點。
+    if len(todo) > 4:
+        offset = (today.toordinal() * 4) % len(todo)
+        todo = todo[offset:] + todo[:offset]
+    # 避免服務長時間中斷或全市場模式拖垮每日收盤報告。已完成者下次會跳過。
+    failures = 0
+    for i, sid in enumerate(todo):
+        if failures >= 4 or i >= 120:
+            warnings.append(f"{want} 剩餘 {len(todo) - i} 檔季報待下次補抓")
+            break
+        try:
+            row = statements.fetch_quarter(exchange, sid, want)
+        except DATA_ERRORS as exc:
+            warnings.append(f"{sid} {want} 季報未更新 {exc}")
+            failures += 1
             continue
-        rows = finmind.fetch("shareholding", sid, start, today)
-        count += repo.upsert_chips(r for r in fm.parse_shareholding(rows)
-                                   if r["date"] <= today and not (covered and sid in covered and r["date"] == today))
+        failures = 0
+        count += repo.upsert("financials", [row], missing_only=True)
+        if (i + 1) % 10 == 0:
+            repo.conn.commit()
     return count
 
 
-# 每檔回補的 FinMind 呼叫數：股價、估值、法人、融資券、外資持股、月營收、損益表、資產負債表＋除權息／分割／減資
-BACKFILL_CALLS_PER_STOCK = 9 + len(fm.ADJUSTMENT_DATASETS)  # 含借券賣出餘額
-
-
-def backfill_capacity(remaining_calls: int, cap: int, floor: int = 0) -> int:
-    """依本小時剩餘額度決定這次回補幾檔，不讓排程卡在等下一個整點。"""
-    return max(floor, min(cap, remaining_calls // BACKFILL_CALLS_PER_STOCK))
-
-
-SBL_MIN_DAYS = 30
-
-
-def refresh_sbl_history(repo: Repository, finmind: FinMindClient, ids: list[str], today: date) -> int:
-    """借券賣出餘額歷史不足的股票，從 FinMind 補一年（之後每天由交易所資料累積）。"""
-    have = repo.sbl_history_days(ids)
-    count = 0
-    for sid in ids:
-        if have.get(sid, 0) >= SBL_MIN_DAYS:
-            continue
-        rows = finmind.fetch("short_sale_balances", sid, today - timedelta(days=SHAREHOLDING_HISTORY_DAYS))
-        count += repo.upsert_chips(fm.parse_sbl(rows))
-    return count
-
-
-def backfill(repo: Repository, finmind: FinMindClient, ids: list[str], years: int, today: date) -> dict[str, int]:
-    """新加入的自選股回補歷史資料（股價、估值、法人、融資券、財報、月營收）。"""
-    start = today.replace(year=today.year - years)
-    counts = {k: 0 for k in ("prices", "valuations", "institutional", "margin", "financials")}
-    for sid in ids:
-        counts["prices"] += repo.upsert("daily_prices", fm.parse_prices(finmind.fetch("price", sid, start)))
-        counts["valuations"] += repo.upsert("valuations", fm.parse_per(finmind.fetch("per", sid, start)))
-        counts["institutional"] += repo.upsert_chips(
-            fm.parse_institutional(finmind.fetch("institutional", sid, start))
-        )
-        counts["margin"] += repo.upsert_chips(fm.parse_margin(finmind.fetch("margin", sid, start)))
-        counts["shareholding"] = counts.get("shareholding", 0) + repo.upsert_chips(
-            fm.parse_shareholding(finmind.fetch("shareholding", sid, start)))
-        counts["sbl"] = counts.get("sbl", 0) + repo.upsert_chips(
-            fm.parse_sbl(finmind.fetch("short_sale_balances", sid, start)))
-        counts["financials"] += repo.upsert(
-            "financials", fm.parse_month_revenue(finmind.fetch("month_revenue", sid, start))
-        )
-        statements = finmind.fetch("income_statement", sid, start) + finmind.fetch("balance_sheet", sid, start)
-        counts["financials"] += repo.upsert("financials", fm.parse_statements(statements))
-        for kind, key in fm.ADJUSTMENT_DATASETS.items():
-            counts["adjustments"] = counts.get("adjustments", 0) + repo.upsert(
-                "price_adjustments", fm.parse_adjustments(finmind.fetch(key, sid, start), kind))
-        repo.conn.commit()
-        log.info("已回補 %s", sid)
+def refresh_chips(repo, exchange, ids: list[str], today: date, warnings: list[str]) -> dict[str, int]:
+    counts = {"shareholding": 0, "sbl_history": 0}
+    if not ids:
+        return counts
+    with repo.conn.cursor() as cur:
+        cur.execute(
+            "SELECT p.date, s.market, p.stock_id, c.foreign_holding_pct IS NULL, c.sbl_balance IS NULL "
+            "FROM daily_prices p JOIN stocks s USING (stock_id) LEFT JOIN chips c USING (stock_id,date) "
+            "WHERE p.stock_id = ANY(%s) AND p.date BETWEEN %s AND %s AND p.close > 0 "
+            "AND (c.foreign_holding_pct IS NULL OR c.sbl_balance IS NULL)",
+            (ids, today - timedelta(days=10), today))
+        gaps = {}
+        for day, market, sid, missing_pct, missing_sbl in cur.fetchall():
+            if missing_pct:
+                gaps.setdefault((day, market, "shareholding"), set()).add(sid)
+            if missing_sbl:
+                gaps.setdefault((day, market, "sbl"), set()).add(sid)
+    for (day, market, key), missing in sorted(gaps.items(), reverse=True):
+        try:
+            rows = []
+            if key == "shareholding" and day == today:
+                try:
+                    rows = official.foreign_holdings(exchange, market, day)
+                except DATA_ERRORS:
+                    if market != "tpex":
+                        raise
+            if not rows or (market == "tpex" and missing - {r["stock_id"] for r in rows}):
+                rows = archive.daily_archive(exchange, market, key, day)
+            total = repo.upsert_chips([r for r in rows if r["stock_id"] in missing], missing_only=True)
+            counts["shareholding" if key == "shareholding" else "sbl_history"] += total
+            if key == "shareholding" and day == today:
+                counts[f"foreign_holding_{market}"] = total
+                if total < len(missing):
+                    warnings.append(f"{market} {day} 缺少 {len(missing)-total} 檔外資持股比例")
+        except DATA_ERRORS as exc:
+            warnings.append(f"{market} {day} {key} 補抓失敗 {exc}")
     return counts
+
+
+def refresh_adjustments(repo, exchange, ids: list[str], start: date, end: date, warnings: list[str]) -> int:
+    count = 0
+    markets = repo.stock_markets(ids)
+    if "0050" in ids:
+        markets["0050"] = "twse"
+    for market in ("twse", "tpex"):
+        wanted = {s for s, m in markets.items() if m == market}
+        if not wanted:
+            continue
+        for kind in ("dividend", "split", "capital_reduction", "etf_split"):
+            if kind == "etf_split" and "0050" not in wanted:
+                continue
+            for first, last in archive.action_ranges(market, kind, start, end):
+                try:
+                    rows = archive.actions(exchange, market, kind, first, last, wanted)
+                except DATA_ERRORS as exc:
+                    warnings.append(f"{market} {first} 至 {last} {kind} 參考價讀取失敗 {exc}")
+                    continue
+                count += repo.upsert("price_adjustments", rows, missing_only=True)
+    return count

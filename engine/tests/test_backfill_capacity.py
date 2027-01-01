@@ -1,20 +1,127 @@
-"""新股回補檔數依剩餘額度決定。"""
+"""交易所分批回補在暫停及跨日重跑時，只補缺少的欄位。"""
 
-from engine.config import load_settings
-from engine.pipeline import BACKFILL_CALLS_PER_STOCK, backfill_capacity
+from datetime import date, timedelta
+from types import SimpleNamespace
 
+import pytest
 
-def test_calls_per_stock():
-    assert BACKFILL_CALLS_PER_STOCK == 12
+from engine.history import AUTO_KEY, backfill, pending_stocks
+from engine.repository import Repository
+from engine.sources.common import SourceError
 
-
-def test_capacity_uses_remaining_budget():
-    assert backfill_capacity(540, 40) == 40          # 額度充足時以上限為準
-    assert backfill_capacity(240, 40) == 20
-    assert backfill_capacity(10, 40) == 0            # 不夠一檔就不補，避免等到下一個整點
-    assert backfill_capacity(-5, 40, floor=1) == 1
+D = date(2026, 12, 31)
 
 
-def test_config_present():
-    cfg = load_settings("free").sources["backfill_new"]
-    assert cfg["max_per_run"] >= 10 and cfg["min_per_run"] == 0
+@pytest.fixture
+def seeded(conn, monkeypatch):
+    repo = Repository(conn)
+    repo.upsert_stocks([{"stock_id": sid, "name": sid, "market": "twse", "listed_date": D - timedelta(days=1)}
+                        for sid in ["2330", "2317"]])
+    repo.upsert("market_series", [{"date": d, "series": "taiex", "value": 20000} for d in (D - timedelta(days=1), D)])
+    repo.upsert_chips([{"stock_id": "2330", "date": D, "foreign_net": 1000}])
+    monkeypatch.setattr("engine.sources.archive.actions", lambda *a: [])
+    return repo
+
+
+def test_resumes_after_prices_cross_minimum(seeded, monkeypatch):
+    repo, ids = seeded, ["2317", "2330"]
+    assert pending_stocks(repo, ids, 1, 1) == ids[:1]
+    calls, elapsed = [], [0]
+
+    def download(exchange, market, key, day):
+        calls.append((market, key, day))
+        elapsed[0] += 1
+        values = {"prices": {"close": 85, "volume": 500}, "institutional": {"foreign_net": 42, "trust_net": 7},
+                  "valuations": {"pb": 1.5}, "margin": {"margin_balance": 20}, "sbl": {"sbl_balance": 9},
+                  "shareholding": {"foreign_holding_pct": 10}}
+        return [{"stock_id": sid, "date": day, **values[key]} for sid in ids]
+
+    monkeypatch.setattr("engine.history.time", SimpleNamespace(monotonic=lambda: elapsed[0]))
+    monkeypatch.setattr("engine.sources.archive.daily_archive", download)
+    result = backfill(repo, None, ids, 5, D, auto=True, max_seconds=1)
+    assert result["pending"] > 0 and result["prices"] == 2
+    assert pending_stocks(repo, ids, 1, 8) == ids
+    assert backfill(repo, None, ids, 5, D + timedelta(days=1), auto=True)["pending"] == 0
+    assert len(calls) == len(set(calls)) == 12
+    assert not repo.setting(AUTO_KEY)
+    assert pending_stocks(repo, ids, 1, 8) == []
+    row = repo.conn.execute("SELECT foreign_net, trust_net, sbl_balance, foreign_holding_pct FROM chips "
+                            "WHERE stock_id='2330' AND date=%s", (D,)).fetchone()
+    assert row == (1000, 7, 9, 10)
+
+
+def test_failed_tasks_are_retried(seeded, monkeypatch):
+    calls = []
+
+    def fail(exchange, market, key, day):
+        calls.append(key)
+        raise SourceError("上游暫停")
+
+    monkeypatch.setattr("engine.sources.archive.daily_archive", fail)
+    result = backfill(seeded, None, ["2330"], 1, D, auto=True)
+    assert result["warning_count"] == len(calls) == 4
+    assert len(seeded.setting(AUTO_KEY)["retry"]) == 4
+    monkeypatch.setattr("engine.sources.archive.daily_archive", lambda *args: [])
+    assert not backfill(seeded, None, ["2330"], 1, D, auto=True)["pending"]
+
+
+def test_partial_report_repair_preserves_values_and_dates(seeded):
+    row = {"stock_id": "2330", "period_type": "quarter", "period": "2026Q3", "published_date": D,
+           "metrics": {"EPS": 9.1, "TotalAssets": None, "old": 42}}
+    seeded.upsert("financials", [row])
+    seeded.upsert("financials", [{**row, "published_date": D - timedelta(days=3),
+                                  "metrics": {"EPS": 9.9, "TotalAssets": 50000}}], missing_only=True)
+    assert not seeded.financials_as_of("2330", D - timedelta(days=1), "quarter")
+    assert seeded.financials_as_of("2330", D, "quarter")[0]["metrics"] == {"EPS": 9.1, "TotalAssets": 50000, "old": 42}
+
+
+def test_screen_fetches_only_the_missing_day_for_two_issuers(monkeypatch):
+    from engine.history import screen_prices
+
+    days = [D - timedelta(days=i) for i in reversed(range(300))]
+    ids = ["2317", "2330", "6488"]
+    calls = []
+    db_rows = [(sid, day, 99) for sid in ids for day in days[-240:] if day != days[-2] or sid == "6488"]
+    repo = SimpleNamespace(stock_markets=lambda ids: {"2317": "twse", "2330": "twse", "6488": "tpex"},
+                           closes=lambda *args: db_rows, series=lambda *args: [(d, 1) for d in days])
+
+    def daily(ex, board, key, day):
+        calls.append((board, key, day))
+        return [{"stock_id": sid, "close": 88} for sid in ids]
+
+    monkeypatch.setattr("engine.sources.archive.daily_archive", daily)
+    prices, warnings = screen_prices(repo, None, ids, days[0], D, lambda msg: None)
+    assert not warnings and calls == [("twse", "prices", days[-2])]
+    assert all(len(prices[s]) == 240 for s in ids)
+    assert prices["6488"][days[-2]] == 99 and prices["2330"][days[-2]] == 88
+
+    def fail(*args):
+        raise SourceError("日報無回應")
+
+    monkeypatch.setattr("engine.sources.archive.daily_archive", fail)
+    prices, warnings = screen_prices(repo, None, ids, days[0], D, lambda msg: None)
+    assert set(prices) == {"6488"} and len(warnings) == 1
+
+
+def test_financial_alias_preserves_existing_bank_profit(seeded):
+    from engine.pipeline import missing_financials
+
+    row = {"stock_id": "2330", "period_type": "quarter", "period": "2026Q3", "published_date": D,
+           "metrics": {"EPS": 1, "IncomeAfterTax": 85}}
+    seeded.upsert("financials", [row])
+    seeded.upsert("financials", [{**row, "metrics": {"EPS": 2, "IncomeAfterTaxes": 84, "TotalAssets": 5000}}],
+                  missing_only=True)
+    assert not missing_financials(seeded, ["2330"], "quarter", "2026Q3")
+    assert seeded.financials_as_of("2330", D, "quarter")[0]["metrics"] == {
+        "EPS": 1, "IncomeAfterTax": 85, "TotalAssets": 5000}
+
+
+def test_new_watchlist_with_market_prices_still_needs_reports(seeded):
+    repo = seeded
+    dates = [D - timedelta(days=i * 2) for i in range(240)]
+    repo.upsert("daily_prices", [{"stock_id": "2330", "date": day, "close": 15} for day in dates])
+    assert pending_stocks(repo, ["2330"], 240, 8) == ["2330"]
+    repo.upsert("financials", [{"stock_id": "2330", "period_type": kind, "period": p,
+                               "published_date": dates[-1], "metrics": {"EPS": 7, "revenue": 100}}
+                              for kind, p in [("month", "2025-07"), ("quarter", "2025Q2")]])
+    assert not pending_stocks(repo, ["2330"], 240, 8)

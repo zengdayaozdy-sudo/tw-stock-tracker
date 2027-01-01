@@ -36,26 +36,35 @@ class Repository:
     def __init__(self, conn):
         self.conn = conn
 
-    def upsert(self, table: str, rows: Iterable[dict]) -> int:
+    def upsert(self, table: str, rows: Iterable[dict], *, missing_only: bool = False) -> int:
         keys, cols = UPSERT_SPECS[table]
         rows = list(rows)
         if not rows:
             return 0
         all_cols = keys + cols
+        updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in cols)
+        if missing_only:
+            updates = ", ".join(f"{c} = COALESCE({table}.{c}, EXCLUDED.{c})" for c in cols)
+            if table == "financials":
+                # 同一季可能已有損益表但缺少資產負債表，永不覆蓋已有數值，也不提前可用日。
+                updates = ("metrics = (CASE WHEN financials.metrics->>'IncomeAfterTax' IS NOT NULL "
+                           "THEN EXCLUDED.metrics - 'IncomeAfterTaxes' ELSE EXCLUDED.metrics END) "
+                           "|| jsonb_strip_nulls(financials.metrics), "
+                           "published_date = GREATEST(financials.published_date, EXCLUDED.published_date)")
         sql = (
             f"INSERT INTO {table} ({', '.join(all_cols)}) VALUES ({', '.join(['%s'] * len(all_cols))}) "
             f"ON CONFLICT ({', '.join(keys)}) DO UPDATE SET "
-            + ", ".join(f"{c} = EXCLUDED.{c}" for c in cols)
+            + updates
         )
         with self.conn.cursor() as cur:
             cur.executemany(sql, [tuple(_adapt(r.get(c)) for c in all_cols) for r in rows])
         return len(rows)
 
-    def upsert_chips(self, rows: Iterable[dict]) -> int:
+    def upsert_chips(self, rows: Iterable[dict], *, missing_only: bool = False) -> int:
         # 依欄位組合分批，用 executemany 一次送出（逐筆送出跨洲連線會非常慢）
         batches: dict[tuple[str, ...], list[tuple]] = {}
         for r in rows:
-            cols = tuple(c for c in CHIP_COLUMNS if c in r)
+            cols = tuple(c for c in CHIP_COLUMNS if r.get(c) is not None)
             if cols:
                 batches.setdefault(cols, []).append((r["stock_id"], r["date"], *(_adapt(r[c]) for c in cols)))
         with self.conn.cursor() as cur:
@@ -64,7 +73,8 @@ class Repository:
                     f"INSERT INTO chips (stock_id, date, {', '.join(cols)}) "
                     f"VALUES ({', '.join(['%s'] * (len(cols) + 2))}) "
                     f"ON CONFLICT (stock_id, date) DO UPDATE SET "
-                    + ", ".join(f"{c} = EXCLUDED.{c}" for c in cols),
+                    + ", ".join(f"{c} = COALESCE(chips.{c}, EXCLUDED.{c})" if missing_only
+                                else f"{c} = EXCLUDED.{c}" for c in cols),
                     values,
                 )
         return sum(len(v) for v in batches.values())
@@ -118,6 +128,11 @@ class Repository:
             cur.execute("SELECT stock_id FROM stocks")
             return {r[0] for r in cur.fetchall()}
 
+    def stock_markets(self, ids: list[str]) -> dict[str, str]:
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT stock_id, market FROM stocks WHERE stock_id = ANY(%s)", (ids,))
+            return dict(cur.fetchall())
+
     def latest_period(self, stock_id: str, period_type: str) -> str | None:
         with self.conn.cursor() as cur:
             cur.execute(
@@ -140,21 +155,6 @@ class Repository:
         with self.conn.cursor() as cur:
             cur.execute(f"SELECT count(*) FROM {table} WHERE date = %s", (on_date,))
             return cur.fetchone()[0]
-
-    def record_api_usage(self, provider: str, hour: datetime, calls: int) -> None:
-        with self.conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO api_usage (provider, hour, calls) VALUES (%s, %s, %s) "
-                "ON CONFLICT (provider, hour) DO UPDATE SET calls = GREATEST(api_usage.calls, EXCLUDED.calls)",
-                (provider, hour, calls),
-            )
-        self.conn.commit()
-
-    def api_usage(self, provider: str, hour: datetime) -> int:
-        with self.conn.cursor() as cur:
-            cur.execute("SELECT calls FROM api_usage WHERE provider = %s AND hour = %s", (provider, hour))
-            row = cur.fetchone()
-            return row[0] if row else 0
 
     # ---------- 濾網（第 4 階段） ----------
     def replace_flags(self, on_date: date, filter_name: str, rows: Iterable[dict]) -> int:
@@ -471,14 +471,6 @@ class Repository:
             )
             return [{"job": j, "status": s, "detail": d or {}, "started_at": t} for j, s, d, t in cur.fetchall()]
 
-    def api_usage_on(self, provider: str, start: datetime, end: datetime) -> list[tuple[datetime, int]]:
-        with self.conn.cursor() as cur:
-            cur.execute(
-                "SELECT hour, calls FROM api_usage WHERE provider = %s AND hour >= %s AND hour < %s ORDER BY hour",
-                (provider, start, end),
-            )
-            return list(cur.fetchall())
-
     def last_heartbeat(self, job: str) -> datetime | None:
         with self.conn.cursor() as cur:
             cur.execute("SELECT max(started_at) FROM job_logs WHERE job = %s AND status = 'heartbeat'", (job,))
@@ -648,22 +640,6 @@ class Repository:
         with self.conn.cursor() as cur:
             cur.execute("SELECT stock_id, market_cap FROM stocks WHERE stock_id = ANY(%s)", (ids,))
             return {s: (float(c) if c is not None else None) for s, c in cur.fetchall()}
-
-    def sbl_history_days(self, ids: list[str]) -> dict[str, int]:
-        if not ids:
-            return {}
-        with self.conn.cursor() as cur:
-            cur.execute("SELECT stock_id, count(*) FROM chips WHERE stock_id = ANY(%s) AND sbl_balance IS NOT NULL "
-                        "GROUP BY stock_id", (ids,))
-            return {s: int(n) for s, n in cur.fetchall()}
-
-    def holding_history_days(self, ids: list[str]) -> dict[str, int]:
-        """每檔股票已有幾天的外資持股比例資料。"""
-        with self.conn.cursor() as cur:
-            cur.execute(
-                "SELECT stock_id, count(*) FROM chips WHERE stock_id = ANY(%s) AND foreign_holding_pct IS NOT NULL "
-                "GROUP BY stock_id", (ids,))
-            return {sid: n for sid, n in cur.fetchall()}
 
     def adjustments(self, ids: list[str]) -> dict[str, list[tuple[date, float]]]:
         """{stock_id: [(日期, 調整係數 = 參考價 ÷ 前一日收盤)]}，同一天多筆相乘。"""

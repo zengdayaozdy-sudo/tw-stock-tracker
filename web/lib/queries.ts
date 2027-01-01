@@ -16,7 +16,6 @@ export type RuntimeConfig = {
     position: { lot_size: number; [k: string]: number };
     take_profit: Record<string, number>;
   };
-  finmind_hourly_budget: number;
   min_history_days: number;
   min_peers?: number;
   updated_at: string;
@@ -36,7 +35,6 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
     position: { lot_size: 1000 },
     take_profit: {},
   },
-  finmind_hourly_budget: 540,
   min_history_days: 240,
   min_peers: 3,
   updated_at: "",
@@ -399,10 +397,52 @@ export async function jobsRecent(days = 14) {
     ORDER BY started_at DESC LIMIT 200`;
 }
 
-export async function apiUsage(provider: string, hours = 48) {
-  return await db()`
-    SELECT hour, calls FROM api_usage WHERE provider = ${provider} AND hour > now() - make_interval(hours => ${hours})
-    ORDER BY hour DESC`;
+/** 行情與籌碼按最近台股交易日核對，財報按已可用的最新期別。美股保留紐約交易日。 */
+export async function sourceCoverage() {
+  const [row] = await db()`
+    WITH tracked AS (SELECT stock_id FROM watchlist UNION SELECT stock_id FROM holdings WHERE shares > 0),
+    latest AS (SELECT max(date) AS day FROM daily_prices),
+    periods AS (
+      SELECT max(period) FILTER (WHERE period_type = 'month') AS month,
+             max(period) FILTER (WHERE period_type = 'quarter') AS quarter
+      FROM financials JOIN tracked USING (stock_id)
+      WHERE published_date <= (now() AT TIME ZONE 'Asia/Taipei')::date
+    )
+    SELECT latest.day, periods.month, periods.quarter, count(t.stock_id)::int AS total,
+           count(*) FILTER (WHERE p.close > 0 AND p.volume IS NOT NULL)::int AS prices,
+           count(*) FILTER (WHERE v.pe IS NOT NULL OR v.pb IS NOT NULL OR v.dividend_yield IS NOT NULL)::int AS valuations,
+           count(*) FILTER (WHERE c.foreign_net IS NOT NULL AND c.trust_net IS NOT NULL
+             AND c.dealer_net IS NOT NULL)::int AS institutional, count(c.foreign_holding_pct)::int AS holding,
+           count(*) FILTER (WHERE c.margin_balance IS NOT NULL AND c.short_balance IS NOT NULL)::int AS margin,
+           count(c.sbl_balance)::int AS sbl,
+           count(m.metrics->>'revenue')::int AS revenue,
+           count(q.stock_id) FILTER (WHERE q.metrics->>'EPS' IS NOT NULL AND q.metrics->>'TotalAssets' IS NOT NULL
+             AND COALESCE(q.metrics->>'IncomeAfterTaxes',q.metrics->>'IncomeAfterTax') IS NOT NULL)::int AS reports,
+           (SELECT jsonb_object_agg(series, last_day) FROM
+             (SELECT series, max(date) AS last_day FROM market_series
+              WHERE series IN ('sox','tsm_adr','usd_twd','foreign_tx_oi','etf_0050','taiex') GROUP BY series) y) AS series
+    FROM latest CROSS JOIN periods LEFT JOIN tracked t ON true
+    LEFT JOIN daily_prices p ON p.stock_id=t.stock_id AND p.date=latest.day
+    LEFT JOIN valuations v ON v.stock_id=t.stock_id AND v.date=latest.day
+    LEFT JOIN chips c ON c.stock_id=t.stock_id AND c.date=latest.day
+    LEFT JOIN financials m ON m.stock_id=t.stock_id AND m.period_type='month' AND m.period=periods.month
+      AND m.published_date <= (now() AT TIME ZONE 'Asia/Taipei')::date
+    LEFT JOIN financials q ON q.stock_id=t.stock_id AND q.period_type='quarter' AND q.period=periods.quarter
+      AND q.published_date <= (now() AT TIME ZONE 'Asia/Taipei')::date
+    GROUP BY latest.day, periods.month, periods.quarter`;
+  const stocks = [
+    ["收盤行情", "prices"], ["估值", "valuations"], ["三大法人", "institutional"],
+    ["外資持股", "holding"], ["融資融券", "margin"], ["借券賣出", "sbl"],
+    ["月營收", "revenue"], ["季報 EPS、資產與淨利", "reports"],
+  ].map(([name, key]) => ({
+    name, period: (key === "revenue" ? row.month : key === "reports" ? row.quarter : row.day) as string | null,
+    available: Number(row[key]), total: Number(row.total),
+  }));
+  const markets = [
+    ["加權指數", "taiex", "證交所"], ["0050", "etf_0050", "證交所"], ["外資台指期淨未平倉", "foreign_tx_oi", "期交所"],
+    ["美元即期中價", "usd_twd", "臺灣銀行"], ["費城半導體指數", "sox", "Nasdaq"], ["台積電 ADR", "tsm_adr", "Nasdaq"],
+  ].map(([name, key, primary]) => ({ name, primary, date: (row.series?.[key] ?? null) as string | null }));
+  return { stocks, markets };
 }
 
 export async function lastHeartbeat(job: string) {

@@ -72,9 +72,9 @@ def test_runtime_config_for_website():
     free = runtime_config(load_settings("free"))
     assert free["plan"] == "free" and free["watchlist_limit"] == 100
     assert free["features"]["broker_branches"] == {"label": "券商分點籌碼", "enabled": False,
-                                                   "hint": "升級 FinMind 方案後可用"}
-    assert "付費資料源" in free["features"]["analyst_estimates"]["hint"]
+                                                   "hint": "尚未接入分點明細"}
+    assert "尚未接入" in free["features"]["analyst_estimates"]["hint"]
     assert free["risk"]["costs"]["commission_rate"] == 0.001425
-    assert free["finmind_hourly_budget"] == 540
+    assert free["min_history_days"] == 240
     pro = runtime_config(load_settings("pro"))
     assert pro["features"]["broker_branches"]["enabled"] and pro["watchlist_limit"] is None

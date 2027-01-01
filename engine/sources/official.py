@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date
 from math import isfinite
 
-from engine.sources.common import SourceError, parse_tw_date, to_int, to_number
+from engine.sources.common import parse_tw_date, to_int, to_number
 from engine.sources.exchanges import _is_common_stock, _rows, _table
-from engine.sources.finmind import revenue_published_date
+from engine.sources.statements import revenue_published_date
 
 
 def monthly_revenue(exchange, as_of: date, expected: str) -> dict[str, dict]:
@@ -72,20 +72,3 @@ def market_points(exchange, series: str, days: set[date]) -> list[dict]:
                 if d in days and close and isfinite(close) and close > 0:
                     values[d] = close
     return [{"series": series, "date": d, "value": v} for d, v in sorted(values.items())]
-
-
-def recent_points(repo, exchange, series: str, start: date, end: date) -> list[dict] | None:
-    """None 代表要改查歷史來源。只在日曆完整且近期缺口可全補齊時跳過歷史來源。"""
-    if series not in ("etf_0050", "foreign_tx_oi") or start < end - timedelta(days=31):
-        return None
-    dates = {d for d, _ in repo.series("taiex", start, end)}
-    if end not in dates:
-        return None
-    missing = dates - {d for d, _ in repo.series(series, start, end)}
-    if not missing:
-        return []
-    try:
-        rows = market_points(exchange, series, missing)
-    except (SourceError, ValueError, KeyError, AttributeError, TypeError):
-        return None
-    return rows if {r["date"] for r in rows} == missing else None

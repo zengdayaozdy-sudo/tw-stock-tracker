@@ -20,7 +20,7 @@ export default async function SettingsPage() {
   return (
     <>
       <h1>設定</h1>
-      <p className="sub">總資金依目前持股成本自動計算，影響建議張數；方案模式由環境變數 PLAN 決定</p>
+      <p className="sub">總資金依目前持股成本自動計算，影響建議張數；追蹤範圍由 PLAN 設定</p>
 
       <div className="grid two">
         <Panel icon="coins" title="總資金" meta="依持股自動計算">
@@ -56,7 +56,7 @@ export default async function SettingsPage() {
       <div style={{ height: 14 }} />
       <Panel
         icon="layersLock"
-        title={`方案：${config.plan_label}`}
+        title={`追蹤模式 · ${config.plan_label}`}
         meta={synced ? `設定同步於 ${timeTaipei(config.updated_at)}` : "尚未同步（每日排程執行後更新）"}
       >
         {Object.keys(config.features).length ? (
@@ -65,7 +65,7 @@ export default async function SettingsPage() {
               {Object.entries(config.features).map(([key, f]) => (
                 <tr key={key}>
                   <td>{f.enabled ? f.label : <span className="lock">{f.label}</span>}</td>
-                  <td>{f.enabled ? <span className="tag ok">已啟用</span> : <span className="faint small">{f.hint ?? "升級 FinMind 方案後可用"}</span>}</td>
+                  <td>{f.enabled ? <span className="tag ok">已啟用</span> : <span className="faint small">{f.hint ?? "切換至全市場模式後可用"}</span>}</td>
                 </tr>
               ))}
             </tbody>
@@ -74,7 +74,7 @@ export default async function SettingsPage() {
           <p className="empty">每日排程同步設定後顯示各功能狀態</p>
         )}
         <p className="panel-body small muted">
-          升級方式：在 GitHub 專案 Settings → Secrets and variables → Actions → Variables 把 PLAN 改成 sponsor 或 pro，不需要改程式
+          行情與財報取自公開資料。自選股模式另含持股，全市場模式的歷史回補需要較長時間。
         </p>
       </Panel>
     </>

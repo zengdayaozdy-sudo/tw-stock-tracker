@@ -2,7 +2,7 @@
 
 第一關：全市場免費資料（證交所／櫃買月營收彙總、估值、法人、成交金額）篩掉太小、太冷門、虧損或營收衰退的公司，
         依營收成長、法人買超、本益比排名，取前 N 檔。
-第二關：候選股用 FinMind 抓一年股價，算中期相對強弱與年線、季線位置。
+第二關：候選股用交易所歷史股價，算中期相對強弱與年線、季線位置。
 最後：兩關分數各半，依產業分散（同產業上限、每個產業加上現有自選股至少 3 檔）選出目標檔數。
 
 這是依固定規則的量化初選，不是買進建議；入選後仍由每日評分、濾網與訊號決定是否進場。
@@ -185,7 +185,7 @@ def load_market_snapshot(repo) -> tuple[date, dict[str, Candidate], set[str], di
     return latest, out, current, existing
 
 
-def run_screen(repo, exchange, finmind, plan_limit: int | None, log=print) -> dict[str, Any]:
+def run_screen(repo, exchange, plan_limit: int | None, log=print) -> dict[str, Any]:
     cfg = load_screen_config()
     latest, cands, current, existing = load_market_snapshot(repo)
     revenue = {r["stock_id"]: r for r in exchange.month_revenue()}
@@ -202,24 +202,21 @@ def run_screen(repo, exchange, finmind, plan_limit: int | None, log=print) -> di
     top = dict(sorted(passed.items(), key=lambda kv: -kv[1].stage1)[: cfg["stage1"]["candidates"]])
     log(f"全市場 {universe} 檔 → 第一關通過 {len(passed)} 檔 → 取前 {len(top)} 檔抓股價")
 
-    from engine.sources.finmind import parse_prices
+    from engine.history import screen_prices
 
     start = latest - timedelta(days=int(cfg["stage2"]["history_days"] * 1.5))
+    need = max(240, cfg["stage2"]["rs_days"] + 2, cfg["stage2"]["rs_skip_days"] + 1)
+    closes, failed = screen_prices(repo, exchange, list(top), start, latest, log, need=need)
     taiex = pd.Series({pd.Timestamp(d): v for d, v in repo.series("taiex", start, latest)}, dtype=float)
-    failed: list[str] = []
-    for i, (sid, c) in enumerate(top.items(), start=1):
-        try:
-            rows = parse_prices(finmind.fetch("price", sid, start, latest))
-        except Exception as e:  # 單檔失敗不中斷整批
-            failed.append(f"{sid}：{e}")
+    for sid, c in top.items():
+        rows = closes.get(sid, {})
+        if latest not in rows:
+            failed.append(f"{sid} 缺少最新收盤價")
             continue
-        if rows:
-            df = pd.DataFrame(rows).set_index(pd.to_datetime([r["date"] for r in rows]))
-            tm = technical_metrics(df, taiex, cfg["stage2"])
-            if tm:
-                c.metrics.update(tm)
-        if i % 25 == 0:
-            log(f"  股價 {i}/{len(top)}")
+        df = pd.DataFrame({"close": list(rows.values())}, index=pd.to_datetime(list(rows)))
+        tm = technical_metrics(df, taiex, cfg["stage2"])
+        if tm:
+            c.metrics.update(tm)
     s2 = stage2_scores(top, cfg["stage2"])
     fw = cfg["final_weights"]
     ranked: list[Candidate] = []
@@ -253,7 +250,7 @@ def render_report(result: dict[str, Any]) -> str:
     lines = [
         f"# 全市場潛力股篩選 {result['as_of']}",
         "",
-        f"資料：證交所／櫃買 {period} 月營收彙總、近 5 個交易日成交與法人、最新本益比；候選股 FinMind 近一年股價。",
+        f"資料：證交所／櫃買 {period} 月營收彙總、近 5 個交易日成交與法人、最新本益比；候選股近一年交易所收盤價。",
         f"全市場 {result['universe']} 檔（已排除現有自選股、持股、處置／注意／全額交割）→ 第一關通過 "
         f"{result['passed']} 檔 → 第二關計算 {result['stage2']} 檔 → 入選 {len(result['picks'])} 檔。",
         "",

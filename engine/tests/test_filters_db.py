@@ -100,31 +100,24 @@ class FakeExchange:
         return set()
 
 
-class FakeFinMind:
-    def __init__(self, bearish=False):
-        self.bearish = bearish
-        self.calls = []
+@pytest.fixture(autouse=True)
+def fake_markets(monkeypatch):
+    calls = []
 
-    def fetch(self, key, data_id, start, end=None):
-        self.calls.append((key, data_id))
-        days = pd.bdate_range(end=pd.Timestamp(AS_OF), periods=60)
-        sign = -1 if self.bearish else 1
-        if key == "us_price":
-            base = 9000 if data_id == "^SOX" else 180
-            return [{"date": d.date().isoformat(), "stock_id": data_id, "Close": base * (1 + sign * 0.003) ** i}
-                    for i, d in enumerate(days)]
-        if key == "exchange_rate":
-            return [{"date": d.date().isoformat(), "spot_buy": 32 * (1 + sign * -0.001) ** i,
-                     "spot_sell": 32.1 * (1 + sign * -0.001) ** i} for i, d in enumerate(days)]
-        if key == "futures_institutional":
-            net = -60000 if self.bearish else 5000
-            return [{"date": d.date().isoformat(), "institutional_investors": "外資",
-                     "long_open_interest_balance_volume": max(net, 0) + 20000,
-                     "short_open_interest_balance_volume": max(-net, 0) + 20000} for d in days]
-        if key == "price":
-            return [{"date": d.date().isoformat(), "stock_id": data_id, "close": 90 + i * 0.1}
-                    for i, d in enumerate(days)]
-        raise AssertionError(key)
+    def read(repo, exchange, series, start, end, warnings):
+        calls.append(series)
+        bearish = exchange.taiex_drift < 0 or isinstance(exchange, VShapeExchange)
+        sign = -1 if bearish else 1
+        rows = []
+        for i, day in enumerate(pd.bdate_range(end=pd.Timestamp(AS_OF), periods=60)):
+            value = {"sox": 9000 * (1 + sign * 0.003) ** i, "tsm_adr": 180 * (1 + sign * 0.003) ** i,
+                     "usd_twd": 32.05 * (1 - sign * 0.001) ** i, "foreign_tx_oi": -60000 if bearish else 5000,
+                     "etf_0050": 90 + i * 0.1}[series]
+            rows.append({"series": series, "date": day.date(), "value": value})
+        return rows
+
+    monkeypatch.setattr("engine.filters.runner.missing_points", read)
+    return calls
 
 
 def test_liquidity_step(repo):
@@ -160,14 +153,14 @@ def test_filters_step_bullish(repo):
     settings = load_settings("free")
     run_liquidity(settings, repo, AS_OF)
     ex = FakeExchange()
-    result = run_filters(settings, repo, ex, FakeFinMind(), AS_OF)
+    result = run_filters(settings, repo, ex, AS_OF)
     assert result["warnings"] == []
     assert result["light"] == "bullish"
     # 盤勢總結用的集中市場成交金額與三大法人金額：逐日補缺，再跑一次不重抓
     assert repo.series("twse_turnover", AS_OF, AS_OF) == [(AS_OF, 1.0e12)]
     assert AS_OF in ex.amount_days and repo.series("inst_foreign", AS_OF, AS_OF) == [(AS_OF, -6.8e8)]
     ex2 = FakeExchange()
-    run_filters(settings, repo, ex2, FakeFinMind(), AS_OF)
+    run_filters(settings, repo, ex2, AS_OF)
     assert ex2.amount_days == []
     assert result["weak_groups"] == ["航運業", "水泥工業"]  # 4 個族群 × 30% → 後 2 名
 
@@ -195,7 +188,7 @@ def test_filters_step_bullish(repo):
 
 def test_filters_step_bearish_blocks_all_and_rerun_is_stable(repo):
     settings = load_settings("free")
-    result = run_filters(settings, repo, FakeExchange(taiex_drift=-0.004), FakeFinMind(bearish=True), AS_OF)
+    result = run_filters(settings, repo, FakeExchange(taiex_drift=-0.004), AS_OF)
     assert result["light"] == "bearish"
     summary = screen_summary(repo, AS_OF)
     assert all("大盤燈號偏空" in summary[s]["block"] for s in STOCKS)
@@ -204,18 +197,17 @@ def test_filters_step_bearish_blocks_all_and_rerun_is_stable(repo):
     with repo.conn.cursor() as cur:
         cur.execute("DELETE FROM market_series")
     repo.conn.commit()
-    run_filters(settings, repo, FakeExchange(), FakeFinMind(), AS_OF)
+    run_filters(settings, repo, FakeExchange(), AS_OF)
     summary = screen_summary(repo, AS_OF)
     assert not any("大盤燈號偏空" in summary.get(s, {}).get("block", []) for s in STOCKS)
 
 
-def test_market_series_incremental_refresh(repo):
+def test_market_series_incremental_refresh(repo, fake_markets):
     settings = load_settings("free")
-    fm_client = FakeFinMind()
-    run_filters(settings, repo, FakeExchange(), fm_client, AS_OF)
+    run_filters(settings, repo, FakeExchange(), AS_OF)
     n = repo.series("taiex", AS_OF - timedelta(days=400), AS_OF)
     assert len(n) == len(DATES) - sum(1 for d in DATES if d.date() < AS_OF - timedelta(days=200))
-    assert len(fm_client.calls) == 5  # 每日只需 5 次 FinMind 呼叫（含 0050 比較基準）
+    assert set(fake_markets) == {"sox", "tsm_adr", "usd_twd", "foreign_tx_oi", "etf_0050"}
 
 
 def test_filters_step_sponsor_plan_uses_market_wide_groups(repo):
@@ -223,7 +215,7 @@ def test_filters_step_sponsor_plan_uses_market_wide_groups(repo):
     with repo.conn.cursor() as cur:
         cur.execute("DELETE FROM watchlist")  # 付費模式不看自選股
     repo.conn.commit()
-    result = run_filters(settings, repo, FakeExchange(), FakeFinMind(), AS_OF)
+    result = run_filters(settings, repo, FakeExchange(), AS_OF)
     assert result["groups_ranked"] == 4
     assert "1101" in screen_summary(repo, AS_OF)
 
@@ -281,7 +273,7 @@ class VShapeExchange(FakeExchange):
 def test_filters_bearish_with_confirmed_rebound_warns_instead_of_block(repo):
     settings = load_settings("free")
     settings.filters["rebound"]["ftd"]["require_volume_up"] = False  # 假資料成交量固定
-    result = run_filters(settings, repo, VShapeExchange(), FakeFinMind(bearish=True), AS_OF)
+    result = run_filters(settings, repo, VShapeExchange(), AS_OF)
     assert result["light"] == "bearish"
     assert result["rebound"] == "confirmed" and result["regime"] == "rebound_confirmed"
     assert any(t.startswith("追蹤日") for t in result["rebound_evidence"])

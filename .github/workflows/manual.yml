@@ -49,7 +49,6 @@ jobs:
     env:
       PLAN: ${{ vars.PLAN || 'free' }}
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
-      FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
       LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
       LINE_OWNER_USER_ID: ${{ secrets.LINE_OWNER_USER_ID }}
       AI_PROVIDER: ${{ vars.AI_PROVIDER || 'rules' }}

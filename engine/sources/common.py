@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import logging
+import math
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -23,12 +26,13 @@ def to_number(value: Any) -> float | None:
     if value is None:
         return None
     if isinstance(value, (int, float)):
-        return float(value)
+        return float(value) if math.isfinite(value) else None
     text = str(value).strip().replace(",", "").replace("+", "")
     if text in {"", "-", "--", "---", "N/A", "X", "除權息", "除息", "除權"}:
         return None
     try:
-        return float(text)
+        n = float(text)
+        return n if math.isfinite(n) else None
     except ValueError:
         return None
 
@@ -42,13 +46,16 @@ def parse_tw_date(value: Any) -> date | None:
     """支援 '1141107'、'114/11/07'、'2025-11-07'、'20251107'。"""
     if value is None:
         return None
-    text = str(value).strip().replace("/", "").replace("-", "")
-    if not text.isdigit():
-        return None
-    if len(text) == 8:
-        return date(int(text[:4]), int(text[4:6]), int(text[6:]))
-    if len(text) == 7:  # 民國年
-        return date(int(text[:3]) + 1911, int(text[3:5]), int(text[5:]))
+    text = str(value).strip()
+    match = re.fullmatch(r"(\d{3,4})[/年-](\d{1,2})[/月-](\d{1,2})日?", text)
+    if not match:
+        match = re.fullmatch(r"(\d{3,4})(\d{2})(\d{2})", text)
+    if match:
+        y, m, d = match.groups()
+        try:
+            return date(int(y) + (1911 if len(y) == 3 else 0), int(m), int(d))
+        except ValueError:
+            return None
     return None
 
 
@@ -68,6 +75,8 @@ class HttpClient:
     user_agent: str = "tw-stock-tracker/0.1"
     sleep: Callable[[float], None] = time.sleep
     transport: httpx.BaseTransport | None = None
+    min_intervals: dict[str, float] = field(default_factory=dict)
+    _last_request: dict[str, float] = field(default_factory=dict, init=False, repr=False)
     _client: httpx.Client | None = field(default=None, init=False, repr=False)
 
     @classmethod
@@ -77,6 +86,7 @@ class HttpClient:
             max_retries=http_cfg.get("max_retries", 4),
             backoff_base=http_cfg.get("backoff_base_seconds", 2),
             user_agent=http_cfg.get("user_agent", "tw-stock-tracker/0.1"),
+            min_intervals=http_cfg.get("min_intervals", {}),
         )
 
     @property
@@ -96,6 +106,9 @@ class HttpClient:
     def get_text(self, url: str, params: dict[str, Any] | None = None) -> str:
         return self._get(url, params, lambda r: r.text)
 
+    def get_bytes(self, url: str, params: dict[str, Any] | None = None) -> bytes:
+        return self._get(url, params, lambda r: r.content)
+
     def post_json(self, url: str, payload: dict[str, Any]) -> Any:
         """POST JSON 並解析 JSON 回應（公開資訊觀測站新版 API）。"""
         return self._get(url, None, lambda r: r.json(), payload=payload)
@@ -103,18 +116,28 @@ class HttpClient:
     def _get(self, url: str, params: dict[str, Any] | None, parse: Callable[[httpx.Response], Any],
              payload: dict[str, Any] | None = None) -> Any:
         last_error: Exception | None = None
+        host = urlsplit(url).hostname
         for attempt in range(self.max_retries + 1):
             try:
-                resp = (self.client.post(url, json=payload) if payload is not None
-                        else self.client.get(url, params=params))
+                if host and host in self.min_intervals:
+                    remaining = self._last_request.get(host, 0) + self.min_intervals[host] - time.monotonic()
+                    if remaining > 0:
+                        self.sleep(remaining)
+                    self._last_request[host] = time.monotonic()
+                if payload is not None:
+                    resp = self.client.post(url, json=payload)
+                else:
+                    resp = self.client.get(url, params=params)
                 if resp.status_code == 429 or resp.status_code >= 500:
                     raise SourceError(f"HTTP {resp.status_code}")
                 resp.raise_for_status()
                 return parse(resp)  # 解析失敗（ValueError）也重試
             except (httpx.HTTPError, SourceError, ValueError) as e:
                 last_error = e
+                if isinstance(e, httpx.HTTPStatusError) and 400 <= e.response.status_code < 500:
+                    break
                 if attempt < self.max_retries:
                     wait = self.backoff_base * (2**attempt)
-                    log.warning("請求失敗（%s），%.0f 秒後重試：%s", e, wait, url)
+                    log.warning("請求失敗（%s），%.0f 秒後重試：%s", type(e).__name__, wait, host)
                     self.sleep(wait)
         raise SourceError(f"請求失敗：{url}（{last_error}）")

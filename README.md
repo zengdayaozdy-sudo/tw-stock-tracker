@@ -30,7 +30,7 @@ python -m engine.cli alert        # 只檢查並推播系統警告（排程任�
 ## 開發進度
 
 - [x] 1. 專案骨架、設定檔、方案開關、資料庫結構
-- [x] 2. 資料來源、額度管理、完整性檢查
+- [x] 2. 資料來源、歷史回補、完整性檢查
 - [x] 3. 評分引擎
 - [x] 4. 濾網（流動性、消息面排雷、大盤燈號、族群強弱、事件行事曆）
 - [x] 5. 訊號與風控（入選名單、進場條件、參考價位、風控張數）
@@ -49,12 +49,12 @@ python -m engine.cli alert        # 只檢查並推播系統警告（排程任�
 |---|---|
 | GitHub 私人 repo、CI | 完成 |
 | Neon 資料庫（專案 tw-stock-tracker，round-violet-78597036，新加坡 aws-ap-southeast-1） | 完成；migration 由每日／每週排程的 `migrate` 步驟自動套用 |
-| GitHub Secrets：DATABASE_URL、FINMIND_TOKEN | 完成 |
+| GitHub Secrets：DATABASE_URL | 完成 |
 | 證交所／櫃買資料欄位 probe | 完成，2026-11-06 全市場實際抓取通過（約 1,980 檔，26 秒） |
 | 股票清單、產業族群、自訂族群 | 完成：1,990 家公司、35 個產業族群＋5 個自訂族群 |
 | LINE Messaging API（LINE_CHANNEL_ACCESS_TOKEN、LINE_OWNER_USER_ID） | 完成（2026-11-11 起每日報告與系統警告正常推播） |
 | Vercel 專案（root 設為 web/，環境變數 DATABASE_URL、SITE_PASSWORD、SESSION_SECRET） | 完成：https://tw-stock-tracker-beta.vercel.app ，函式在新加坡 sin1 執行（web/vercel.json），與資料庫同區 |
-| 自選股 | 擁有者自行加入；免費模式建議 30～50 檔、分 6～10 個族群且每族群至少 3 檔（同族群比較需 3 檔以上），每日排程依剩餘 FinMind 額度自動回補歷史（每次最多 40 檔） |
+| 自選股 | 擁有者自行加入；免費模式建議 30～50 檔、分 6～10 個族群且每族群至少 3 檔（同族群比較需 3 檔以上），每日排程按交易日分批回補歷史（每批最多 8 檔，進度可接續） |
 
 ## 個人網站（web/）
 
@@ -69,7 +69,7 @@ Next.js 16（App Router）＋TypeScript，部署在 Vercel，單一密碼登入�
 | 自選股 `/watchlist` | 新增／移除自選股（下一次排程自動回補歷史）、維護自訂族群 |
 | 持股與交易 `/portfolio` | 登錄買賣（自動計算費用、記錄當時分數與訊號）、持股、勝率與期望值、與加權指數及 0050 比較 |
 | 設定 `/settings` | 總資金、通知開關、方案功能（鎖頭標示升級後可用） |
-| 系統狀態 `/status` | 排程紀錄、資料完整性、FinMind 額度、盤中監控心跳 |
+| 系統狀態 `/status` | 排程紀錄、資料完整性、各項資料涵蓋檔數與日期、盤中監控心跳 |
 
 **Vercel 設定**：Import 本 repo → Root Directory 設為 `web` → 環境變數：
 
@@ -137,7 +137,7 @@ claude.ai：設定 → 連接器 → 新增自訂連接器 → 網址填 `https:
 | `get_watchlist` | 自選股與最新分數 |
 | `list_groups`、`get_group` | 族群強弱排名、成分股排行 |
 | `get_portfolio` | 持股損益、勝率與期望值、最近交易 |
-| `get_system_status` | 方案、排程紀錄、FinMind 用量、盤中監控心跳 |
+| `get_system_status` | 方案、排程紀錄、資料涵蓋率與指標日期、盤中監控心跳 |
 | `add_to_watchlist`、`remove_from_watchlist` | 維護自選股 |
 | `create_custom_group`、`add_group_members`、`remove_group_member` | 維護自訂族群 |
 | `record_trade` | 登錄已在券商成交的買賣（只記帳，不下單） |
@@ -190,7 +190,7 @@ python -m engine.cli monitor --once  # 先手動檢查一次確認設定正確
 
 ## 手動操作（GitHub → Actions → 手動操作 → Run workflow）
 
-- `watch-add` 參數填股票代號（空白分隔）加入自選股；`backfill` 回補自選股 3 年歷史
+- `watch-add` 參數填股票代號（空白分隔）加入自選股；`backfill` 回補自選股 5 年歷史
 - `companies` 更新公司資料與股數；`seed-groups` 依 config/groups.yaml 建立族群
 - `trade-buy`／`trade-sell` 參數填「代號 價格 股數」（可加 `--date YYYY-MM-DD`）；`trade-list`、`stats` 查看；`capital` 查看總資金（依持股成本自動計算）
 - 每日收盤後批次可指定日期補跑
@@ -206,4 +206,4 @@ python -m engine.cli monitor --once  # 先手動檢查一次確認設定正確
 
 ### 每週回測與免費台股資料
 
-每週維護成功後，自動比較參數、向前驗證並測試較高滑價。可執行 `python -m engine.backtest.weekly` 在本機產生相同格式的報告。正式參數維持人工決定。每日月營收、外資持股、0050 與外資台指期淨未平倉新增官方資料來源。詳見[排程、判讀方式與 FinMind 依賴範圍](docs/weekly-research.md)。
+每週維護成功後，自動比較參數、向前驗證並測試較高滑價。可執行 `python -m engine.backtest.weekly` 在本機產生相同格式的報告。正式參數維持人工決定。行情、籌碼、財報、公司行動和市場指標均由公開來源更新，無須行情 API 金鑰。詳見[回測方法、來源與歷史限制](docs/weekly-research.md)。

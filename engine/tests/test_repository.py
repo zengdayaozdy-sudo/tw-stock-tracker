@@ -1,10 +1,9 @@
-from datetime import date, timedelta
+from datetime import date
 
 from engine.config import load_settings
 from engine.joblog import job_run
 from engine.pipeline import fetch_daily
 from engine.repository import Repository
-from engine.sources.quota import QuotaTracker
 
 D = date(2026, 11, 9)  # 星期一
 
@@ -98,34 +97,30 @@ class FakeExchange:
         return {"2317": {"attention"}}
 
 
-class FakeFinMind:
-    def __init__(self):
-        self.quota = QuotaTracker("finmind", 600)
-        self.calls = []
+    def month_revenue(self):
+        return [{"stock_id": s, "issued": D, "period": "11510", "revenue": 100} for s in ("2317", "2330")]
 
-    def fetch(self, key, sid, start, end=None):
-        self.quota.acquire()
-        self.calls.append((key, sid))
-        if key == "month_revenue":
-            return [{"stock_id": sid, "date": "2026-11-05", "revenue": "100",
-                     "revenue_year": 2026, "revenue_month": 10}]
-        return []
+    def securities_lending(self, day):
+        return [{"stock_id": "2330", "date": day, "sbl_balance": 100}]
+
+    def raw(self, market, key, **kw):
+        return {"stat": "OK", "date": "20261109", "fields": ["證券代號", "全體外資及陸資持股比率"],
+                "data": [["2330", 70]]}
 
 
 def test_fetch_daily_free_mode(conn):
     settings = load_settings("free")
     repo = Repository(conn)
-    finmind = FakeFinMind()
     # 第一次：建立股票清單後加入自選股
-    fetch_daily(settings, repo, FakeExchange(), finmind, D)
+    fetch_daily(settings, repo, FakeExchange(), D)
     conn.cursor().execute("INSERT INTO watchlist (stock_id) VALUES ('2330')")
-    result = fetch_daily(settings, repo, FakeExchange(), finmind, D)
+    result = fetch_daily(settings, repo, FakeExchange(), D)
     conn.commit()
     assert result.market_open
     assert result.counts["prices"] == 3
-    # FinMind 只查自選股，且月營收已有資料後不會重複抓
-    assert {sid for _, sid in finmind.calls} == {"2330"}
-    assert ("month_revenue", "2330") in finmind.calls
+    assert repo.latest_period("2330", "month") == "2026-10"
+    assert repo.latest_period("2317", "month") is None
+    assert result.counts["shareholding"] == 1
     with conn.cursor() as cur:
         cur.execute("SELECT status FROM stocks WHERE stock_id='2317'")
         assert cur.fetchone()[0] == ["attention"]
@@ -135,35 +130,18 @@ def test_fetch_waits_until_both_markets_updated(conn):
     # 2026-11-09 實際情況：櫃買已更新、證交所還是前一交易日
     settings = load_settings("free")
     ex = FakeExchange(latest=date(2026, 11, 6), tpex_latest=D)
-    result = fetch_daily(settings, Repository(conn), ex, FakeFinMind(), D)
+    result = fetch_daily(settings, Repository(conn), ex, D)
     assert not result.market_open
     assert result.counts["latest_available"] == {"twse": "2026-11-06", "tpex": "2026-11-09"}
 
 
 def test_fetch_skips_holiday(conn):
     settings = load_settings("free")
-    result = fetch_daily(settings, Repository(conn), FakeExchange(latest=date(2026, 11, 6)), FakeFinMind(), D)
+    result = fetch_daily(settings, Repository(conn), FakeExchange(latest=date(2026, 11, 6)), D)
     assert not result.market_open
 
 
 def test_fetch_skips_weekend(conn):
     settings = load_settings("free")
-    result = fetch_daily(settings, Repository(conn), FakeExchange(), FakeFinMind(), date(2026, 11, 8))
+    result = fetch_daily(settings, Repository(conn), FakeExchange(), date(2026, 11, 8))
     assert not result.market_open
-
-
-def test_shareholding_history_backfilled_any_day(conn):
-    # 2026-11-10 是星期二：歷史不足的自選股仍要補外資持股一年
-    from engine.pipeline import refresh_shareholding
-
-    repo = Repository(conn)
-    _stocks(repo)
-    finmind = FakeFinMind()
-    refresh_shareholding(repo, finmind, ["2330"], date(2026, 11, 10))
-    assert ("shareholding", "2330") in finmind.calls
-    finmind.calls.clear()
-    # 已有足夠歷史時，非週一不再抓
-    repo.upsert_chips([{"stock_id": "2330", "date": date(2026, 9, 1) + timedelta(days=i), "foreign_holding_pct": 70.0}
-                       for i in range(40)])
-    refresh_shareholding(repo, finmind, ["2330"], date(2026, 11, 10))
-    assert finmind.calls == []

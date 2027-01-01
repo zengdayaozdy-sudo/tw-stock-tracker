@@ -33,7 +33,7 @@ PAYLOADS = {
     "tpex_mainboard_margin_balance": [
         {"Date": "1151106", "SecuritiesCompanyCode": "6488", "MarginPurchaseBalance": "18608",
          "ShortSaleBalance": "103"}],
-    "T86": {"stat": "OK", "fields": ["證券代號", "證券名稱", "外陸資買賣超股數(不含外資自營商)",
+    "T86": {"stat": "OK", "date": "20261106", "fields": ["證券代號", "證券名稱", "外陸資買賣超股數(不含外資自營商)",
                                     "外資自營商買賣超股數", "投信買賣超股數", "自營商買賣超股數",
                                     "自營商買賣超股數(自行買賣)", "自營商買賣超股數(避險)", "三大法人買賣超股數"],
             "data": [["2330", "台積電", "1,000,000", "0", "50,000", "-20,000", "-5,000", "-15,000", "1,030,000"]]},
@@ -88,7 +88,7 @@ def test_institutional_real_format():
 
 SITE_PAYLOADS = {
     # 2026-11-09 probe 實際格式（證交所網站版，當天更新）
-    "MI_INDEX": {"stat": "OK", "tables": [
+    "MI_INDEX": {"stat": "OK", "date": "20261109", "tables": [
         {"title": "115年11月09日 價格指數(臺灣證券交易所)", "fields": ["指數", "收盤指數"],
          "data": [["寶島股價指數", "45,857.84"]]},
         {"title": "115年11月09日 每日收盤行情(全部(不含權證、牛熊證、可展延牛熊證))",
@@ -99,7 +99,7 @@ SITE_PAYLOADS = {
                   ["2330", "台積電", "30,000,000", "50,000", "45,000,000,000", "1,500.00", "1,520.00", "1,490.00",
                    "1,515.00", "<p style= color:red>+</p>", "5.00", "1,515.00", "10", "1,520.00", "20", "25.10"]]},
     ]},
-    "BWIBBU_d": {"stat": "OK",
+    "BWIBBU_d": {"stat": "OK", "date": "20261109",
                  "fields": ["證券代號", "證券名稱", "收盤價", "殖利率(%)", "股利年度", "本益比", "股價淨值比", "財報年/季"],
                  "data": [["1101", "台泥", "26.80", "2.99", 114, "-", "0.87", "115/2"]]},
 }
@@ -181,3 +181,10 @@ def test_securities_lending_and_pledge_real_format():
                     "6488": {"stock_id": "6488", "date": D2, "sbl_balance": 1_566_000}}  # 5347 日期不是當天
     ratios, as_of = ex.pledge_ratios()
     assert ratios == {"3040": 99.36, "2530": 92.69, "4502": 99.8} and as_of == date(2026, 8, 19)
+
+
+def test_site_must_identify_the_requested_trading_date(monkeypatch):
+    for wrong in ("20261231", None, "20261106"):
+        monkeypatch.setitem(SITE_PAYLOADS["MI_INDEX"], "date", wrong)
+        rows = {r["stock_id"]: r for r in _site_client().daily_prices(D2)}
+        assert rows["2330"]["date"] == D and rows["2330"]["close"] == 1510.0

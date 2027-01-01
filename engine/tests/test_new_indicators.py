@@ -109,7 +109,7 @@ def test_locked_indicators_weights_redistributed():
     free, pro = load_settings("free"), load_settings("pro")
     w = indicator_weights(free, "long", "fundamental")
     assert "analyst_revision" not in w and sum(w.values()) == pytest.approx(1)
-    assert "analyst_revision" not in indicator_weights(pro, "long", "fundamental")  # 任何 FinMind 方案都沒有
+    assert "analyst_revision" not in indicator_weights(pro, "long", "fundamental")  # 尚未接入分析師預估
     assert "broker_branches" in indicator_weights(pro, "short", "chips")
 
 
@@ -119,3 +119,17 @@ def test_msci_events_only_for_large_caps():
     nov = [e for e in ev if "2026 年 11 月" in e["note"]]
     assert {e["stock_id"] for e in nov} == {"2330"}
     assert {e["date"] for e in nov} == {date(2026, 11, 11), date(2026, 11, 30)}  # 12/01 生效 → 11/30 收盤換股
+
+
+def test_roe_uses_four_consecutive_net_income_observations():
+    base = {"IncomeAfterTax": 25, "Equity": 1000, "EquityAttributableToOwnersOfParent": 990,
+            "TotalConsolidatedProfitForThePeriod": 5}
+    rows = _quarters([base, base, base, {**base, "IncomeAfterTaxes": 30}, base])
+
+    def roe(items):
+        return fundamental(pd.DataFrame(items), pd.DataFrame(), AS_OF, CFG)["roe"].current(AS_OF)
+
+    assert roe(rows[:4]) == pytest.approx(10.5)
+    assert roe(rows[:2] + rows[3:]) is None
+    rows[1]["metrics"] = {**base, "IncomeAfterTax": None}
+    assert roe(rows[:4]) is None

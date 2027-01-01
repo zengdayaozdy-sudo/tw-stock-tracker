@@ -19,19 +19,9 @@ from engine.pipeline import universe
 from engine.repository import Repository
 from engine.scoring.loader import load_groups
 from engine.signals.regime import market_regime
-from engine.sources import finmind as fm
-from engine.sources.official import recent_points
+from engine.sources.markets import SERIES, missing_points
 
 log = logging.getLogger(__name__)
-
-# (series, FinMind 資料集鍵, data_id, 解析函式)
-FINMIND_SERIES = [
-    ("sox", "us_price", "^SOX", lambda rows: fm.parse_us_close(rows, "sox")),
-    ("tsm_adr", "us_price", "TSM", lambda rows: fm.parse_us_close(rows, "tsm_adr")),
-    ("usd_twd", "exchange_rate", "USD", fm.parse_exchange_rate),
-    ("foreign_tx_oi", "futures_institutional", "TX", fm.parse_foreign_futures_oi),
-    ("etf_0050", "price", "0050", lambda rows: fm.parse_close_series(rows, "etf_0050")),  # 交易日誌績效比較基準
-]
 
 
 def _day_end(d: date) -> datetime:
@@ -175,7 +165,7 @@ def run_news(settings: Settings, repo: Repository, exchange, http, judge, as_of:
 
 # ---------- 步驟 6：大盤燈號 ----------
 
-def refresh_market_series(settings: Settings, repo: Repository, exchange, finmind, as_of: date) -> dict[str, Any]:
+def refresh_market_series(settings: Settings, repo: Repository, exchange, as_of: date) -> dict[str, Any]:
     history = settings.filters["market_light"]["history_days"]
     counts: dict[str, int] = {}
     errors: list[str] = []
@@ -221,15 +211,11 @@ def refresh_market_series(settings: Settings, repo: Repository, exchange, finmin
     except Exception as e:
         errors.append(f"三大法人買賣金額抓取失敗：{e}")
 
-    for series, dataset, data_id, parse in FINMIND_SERIES:
+    for series in SERIES:
         try:
             start = start_for(series)
-            rows = recent_points(repo, exchange, series, start, as_of)
-            if rows is None:
-                rows = parse(finmind.fetch(dataset, data_id, start, as_of))
-            else:
-                counts[f"{series}_official"] = len(rows)
-            counts[series] = repo.upsert("market_series", [r for r in rows if r["date"] <= as_of])
+            rows = missing_points(repo, exchange, series, start, as_of, errors)
+            counts[series] = repo.upsert("market_series", rows, missing_only=True)
         except Exception as e:
             errors.append(f"{series} 抓取失敗：{e}")
     repo.conn.commit()
@@ -327,14 +313,14 @@ def compute_event_flags(settings: Settings, repo: Repository, ids: list[str], as
 
 # ---------- 步驟 6 整合 ----------
 
-def run_filters(settings: Settings, repo: Repository, exchange, finmind, as_of: date,
+def run_filters(settings: Settings, repo: Repository, exchange, as_of: date,
                 refresh: bool = True) -> dict[str, Any]:
     """大盤燈號、族群強弱、事件行事曆，寫入 market 與 screen_flags。"""
     out: dict[str, Any] = {"warnings": []}
     ids = universe(settings, repo)
 
     if refresh:
-        series = refresh_market_series(settings, repo, exchange, finmind, as_of)
+        series = refresh_market_series(settings, repo, exchange, as_of)
         out["series"] = series["counts"]
         out["warnings"] += series["errors"]
         ev = refresh_events(settings, repo, exchange, as_of)

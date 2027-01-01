@@ -1,6 +1,6 @@
 import { Panel } from "@/components/ui";
 import { timeTaipei, todayTaipei } from "@/lib/format";
-import { apiUsage, jobsRecent, lastHeartbeat, latestJobAny, runtimeConfig } from "@/lib/queries";
+import { jobsRecent, lastHeartbeat, latestJobAny, sourceCoverage } from "@/lib/queries";
 import { requireSession } from "@/lib/session";
 
 const JOB_LABELS: Record<string, string> = {
@@ -14,7 +14,10 @@ function summary(job: string, d: Record<string, any>): string { // eslint-disabl
   if (d.error) return String(d.error).slice(0, 120);
   switch (job) {
     case "fetch":
-      return d.counts ? `股價 ${d.counts.prices ?? 0}、財報 ${d.counts.financials ?? 0}、FinMind ${d.finmind_calls ?? 0} 次` : "";
+      return d.counts ? `股價 ${d.counts.prices ?? 0}、財報 ${d.counts.financials ?? 0}、補入外資持股 ${d.counts.shareholding ?? 0} 筆` : "";
+    case "backfill":
+      return d.counts ? `股價 ${d.counts.prices ?? 0}、財報 ${d.counts.financials ?? 0}，待回補 ${d.counts.pending ?? 0} 批`
+        + (d.counts.warning_count ? `，${d.counts.warning_count} 項提示，${d.counts.warnings?.[0] ?? ""}` : "") : "";
     case "score":
       return `評分 ${d.scored ?? 0} 檔，資料不足 ${d.insufficient ?? 0}`;
     case "signals":
@@ -33,20 +36,18 @@ function summary(job: string, d: Record<string, any>): string { // eslint-disabl
 export default async function StatusPage() {
   await requireSession();
   const today = todayTaipei();
-  const [jobs, usage, heartbeat, fetchToday, { config }] = await Promise.all([
+  const [jobs, coverage, heartbeat, fetchToday] = await Promise.all([
     jobsRecent(14),
-    apiUsage("finmind", 48),
+    sourceCoverage(),
     lastHeartbeat("monitor_heartbeat"),
     latestJobAny("fetch"),
-    runtimeConfig(),
   ]);
   const quality = fetchToday?.detail?.quality;
-  const budget = config.finmind_hourly_budget;
 
   return (
     <>
       <h1>系統狀態</h1>
-      <p className="sub">最近 14 天排程紀錄、資料完整性、FinMind 額度用量</p>
+      <p className="sub">檢查自選股與持股的資料涵蓋率、行情日期和最近 14 天排程紀錄</p>
 
       <div className="grid two">
         <Panel icon="checkCircle" title="最近一次資料完整性" meta={fetchToday?.run_date ?? today}>
@@ -54,7 +55,7 @@ export default async function StatusPage() {
             {!fetchToday ? (
               <span className="tag warn">尚未抓取</span>
             ) : fetchToday.status === "skipped" ? (
-              <span className="tag">休市</span>
+              <span className="tag">{fetchToday.detail?.reason ?? "略過"}</span>
             ) : quality ? (
               <>
                 <span className={`tag ${quality.ok ? "ok" : "block"}`}>{quality.ok ? "通過" : "未通過，已暫停訊號"}</span>
@@ -77,27 +78,44 @@ export default async function StatusPage() {
       </div>
 
       <div style={{ height: 14 }} />
-      <Panel icon="database" title="FinMind 額度" meta={`每小時上限 ${budget} 次（已保留安全餘裕）`}>
-        {usage.length ? (
-          <table>
-            <tbody>
-              {usage.slice(0, 12).map((u) => (
-                <tr key={String(u.hour)}>
-                  <td className="num">{timeTaipei(u.hour)}</td>
-                  <td>
-                    <span className="bar" style={{ width: 160 }}>
-                      <span style={{ width: `${Math.min(100, (u.calls / budget) * 100)}%`, background: u.calls >= budget ? "var(--up)" : undefined }} />
-                    </span>
-                  </td>
-                  <td className="n">{u.calls} 次</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : (
-          <p className="empty">最近 48 小時沒有使用</p>
-        )}
-      </Panel>
+      <div className="grid two">
+        <Panel icon="database" title="自選股與持股" meta="最新交易日或已公布期別">
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>資料</th><th>日期或期別</th><th className="n">涵蓋檔數</th></tr></thead>
+              <tbody>
+                {coverage.stocks.map((s) => (
+                  <tr key={s.name}>
+                    <td>{s.name}</td>
+                    <td className="num small">{s.period ?? "—"}</td>
+                    <td className="n">
+                      {s.total ? <span className={`tag ${s.available === s.total ? "ok" : "warn"}`}>{s.available} / {s.total}</span> : "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="panel-body small muted">停牌、尚未公告或不適用信用交易的股票，可能沒有當期數值。</p>
+        </Panel>
+        <Panel icon="database" title="市場指標" meta="美股採紐約交易日">
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>指標</th><th>主要來源</th><th className="n">最新日期</th></tr></thead>
+              <tbody>
+                {coverage.markets.map((m) => (
+                  <tr key={m.name}>
+                    <td>{m.name}</td>
+                    <td className="small muted">{m.primary}</td>
+                    <td className="n num small">{m.date ?? "尚無資料"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="panel-body small muted">台股燈號使用前一個美股交易日的收盤價。歷史缺口優先保留原有數值。</p>
+        </Panel>
+      </div>
 
       <div style={{ height: 14 }} />
       <Panel icon="list" title="排程紀錄" meta={`${jobs.length} 筆`}>

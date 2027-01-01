@@ -29,30 +29,24 @@ def _parse_date(value: str | None, now: datetime | None = None) -> date:
 
 
 def _services():
-    """建立資料庫連線與各資料來源（FinMind 額度與資料庫同步）。"""
+    """建立資料庫連線與各資料來源。"""
     from engine.db import connect
     from engine.repository import Repository
     from engine.sources.common import HttpClient
     from engine.sources.exchanges import ExchangeClient
-    from engine.sources.finmind import FinMindClient
 
     settings = load_settings()
     conn = connect()
     repo = Repository(conn)
     http = HttpClient.from_settings(settings.sources["http"])
-    finmind = FinMindClient.create(settings, http, on_record=repo.record_api_usage)
-    now = datetime.now(TZ).replace(minute=0, second=0, microsecond=0)
-    finmind.quota.preload(repo.api_usage("finmind", now))
-    finmind.quota.keepalive = lambda: _keepalive(conn)
-    return settings, conn, repo, ExchangeClient(settings, http), finmind
+    return settings, conn, repo, ExchangeClient(settings, http)
 
 
 def _keepalive(conn) -> None:
-    """提交目前交易並確認連線還在（等待 API 額度時用）。"""
+    """提交目前交易並確認連線還在（等待官方公告時用）。"""
     conn.commit()
     conn.execute("SELECT 1")
     conn.commit()
-
 
 
 def _private(fn):
@@ -76,6 +70,7 @@ def _private(fn):
 
     return wrapper
 
+
 def cmd_plan(_args) -> None:
     s = load_settings()
     print(f"目前方案：{s.plan.label}（{s.plan.name}）")
@@ -93,6 +88,7 @@ def cmd_migrate(_args) -> None:
     print("已套用：" + ("、".join(applied) if applied else "沒有新的 migration"))
 
 
+@_private
 def cmd_fetch(args) -> None:
     import time
 
@@ -100,7 +96,7 @@ def cmd_fetch(args) -> None:
     from engine.pipeline import fetch_daily
 
     trade_date = _parse_date(args.date)
-    settings, conn, repo, exchange, finmind = _services()
+    settings, conn, repo, exchange = _services()
     waited = 0
 
     def pending(r) -> str | None:
@@ -117,7 +113,7 @@ def cmd_fetch(args) -> None:
         return None
 
     with job_run(conn, "fetch", trade_date) as run:
-        result = fetch_daily(settings, repo, exchange, finmind, trade_date)
+        result = fetch_daily(settings, repo, exchange, trade_date)
         # 官方資料尚未更新或不完整：每 10 分鐘重試，最多等 --wait-minutes 分鐘
         while (reason := pending(result)) and waited < args.wait_minutes and _is_trading_day(exchange, trade_date):
             logging.info("%s，10 分鐘後重試", reason)
@@ -128,7 +124,7 @@ def cmd_fetch(args) -> None:
                 time.sleep(60)
                 _keepalive(conn)
             waited += 10
-            result = fetch_daily(settings, repo, exchange, finmind, trade_date)
+            result = fetch_daily(settings, repo, exchange, trade_date)
         if args.require_margin and result.market_open and (reason := pending(result)):
             result.quality.warnings.append(f"等了 {waited} 分鐘仍{reason.replace('尚未公布', '沒有')}，明天再補")
         run.note(**result.to_dict(), waited_minutes=waited)
@@ -224,7 +220,7 @@ def cmd_holders(_args) -> None:
     from engine.joblog import job_run
     from engine.sources.tdcc import parse_distribution
 
-    settings, conn, repo, exchange, _finmind = _services()
+    settings, conn, repo, exchange = _services()
     cfg = settings.sources["tdcc"]
     with job_run(conn, "holders", _parse_date(None)) as run:
         rows = parse_distribution(exchange.http.get_text(cfg["holding_distribution"]), cfg["major_holder_min_level"])
@@ -255,14 +251,15 @@ def cmd_maintenance(args) -> None:
     conn.commit()
 
 
+@_private
 def cmd_backfill(args) -> None:
+    from engine.history import backfill
     from engine.joblog import job_run
-    from engine.pipeline import backfill
 
-    _settings, conn, repo, _exchange, finmind = _services()
+    _settings, conn, repo, exchange = _services()
     ids = args.stocks or repo.watchlist()
     with job_run(conn, "backfill", _parse_date(None)) as run:
-        counts = backfill(repo, finmind, ids, args.years, _parse_date(None))
+        counts = backfill(repo, exchange, ids, args.years, _parse_date(None))
         run.note(stocks=ids, years=args.years, counts=counts)
     print(json.dumps(counts, ensure_ascii=False, indent=2))
 
@@ -329,7 +326,7 @@ def cmd_seed_groups(_args) -> None:
 
 def cmd_companies(_args) -> None:
     """更新上市櫃公司基本資料與產業別。"""
-    _settings, conn, repo, exchange, _ = _services()
+    _settings, conn, repo, exchange = _services()
     n = repo.upsert_stocks(exchange.companies())
     conn.commit()
     print(f"已更新 {n} 家公司資料")
@@ -515,7 +512,7 @@ def cmd_news(args) -> None:
     from engine.joblog import job_run
 
     as_of = _parse_date(args.date)
-    settings, conn, repo, exchange, _finmind = _services()
+    settings, conn, repo, exchange = _services()
     judge = create_judge(settings)
     with job_run(conn, "news", as_of) as run:
         result = run_news(settings, repo, exchange, exchange.http, judge, as_of, collect=not args.no_collect)
@@ -532,9 +529,9 @@ def cmd_filters(args) -> None:
     from engine.joblog import job_run
 
     as_of = _parse_date(args.date)
-    settings, conn, repo, exchange, finmind = _services()
+    settings, conn, repo, exchange = _services()
     with job_run(conn, "filters", as_of) as run:
-        result = run_filters(settings, repo, exchange, finmind, as_of, refresh=not args.no_refresh)
+        result = run_filters(settings, repo, exchange, as_of, refresh=not args.no_refresh)
         run.note(**result)
     print(f"大盤燈號：{result['light_label']}（合計 {result['light_total']:+d}）")
     for item in result["light_inputs"].values():
@@ -832,7 +829,6 @@ def cmd_monitor(args) -> None:
 
 def runtime_config(settings) -> dict:
     """網站要用的設定快照（方案、鎖定功能、費用與風控規則），由每日排程寫入 settings。"""
-    fm = settings.sources["finmind"]
     return {
         "plan": settings.plan.name,
         "plan_label": settings.plan.label,
@@ -841,7 +837,6 @@ def runtime_config(settings) -> dict:
         "features": {k: {"label": v, "enabled": settings.enabled(k), "hint": settings.unlock_hint(k)}
                      for k, v in settings.all_features.items()},
         "risk": {k: settings.risk[k] for k in ("costs", "stop_loss", "take_profit", "exit", "position")},
-        "finmind_hourly_budget": int(fm["hourly_limit"][settings.plan.name] * fm.get("safety_margin", 0.9)),
         "min_history_days": settings.scoring["min_history_days"],
         "min_peers": settings.scoring["min_peers"],
         "updated_at": datetime.now(TZ).isoformat(),
@@ -858,37 +853,25 @@ def cmd_sync_config(_args) -> None:
     print("已同步網站設定快照")
 
 
+@_private
 def cmd_backfill_new(args) -> None:
     """自選股或持股中歷史不足者自動回補（網站新增自選股後由每日排程補齊）。"""
+    from engine.history import backfill, pending_stocks
     from engine.joblog import job_run
-    from engine.pipeline import BACKFILL_CALLS_PER_STOCK, backfill, backfill_capacity, universe
+    from engine.pipeline import universe
 
-    settings, conn, repo, _exchange, finmind = _services()
+    settings, conn, repo, exchange = _services()
     ids = universe(settings, repo)
-    need = settings.scoring["min_history_days"]
-    with conn.cursor() as cur:
-        cur.execute("SELECT stock_id, count(*) FROM daily_prices WHERE stock_id = ANY(%s) GROUP BY 1", (ids,))
-        counts = dict(cur.fetchall())
-    pending = [s for s in ids if counts.get(s, 0) < need]
-    if not pending:
+    cfg = settings.sources["backfill_new"]
+    todo = pending_stocks(repo, ids, settings.scoring["min_history_days"], args.limit or cfg["max_per_run"])
+    if not todo:
         print("沒有需要回補的股票")
         return
-    if args.limit:
-        limit = args.limit
-    else:
-        # 自動：用掉本小時剩餘額度（上限見 sources.yaml backfill_new），新股不必一天只補 10 檔
-        cfg = settings.sources["backfill_new"]
-        remaining = finmind.quota.budget - finmind.quota.calls_this_hour
-        limit = backfill_capacity(remaining, cfg["max_per_run"], cfg["min_per_run"])
-        print(f"本小時剩餘 FinMind 額度 {remaining} 次（每檔約 {BACKFILL_CALLS_PER_STOCK} 次），本次回補 {limit} 檔")
-    todo = pending[:limit]
-    if not todo:
-        print(f"額度不足，{len(pending)} 檔待下次排程回補")
-        return
-    with job_run(conn, "backfill", _parse_date(None)) as run:
-        result = backfill(repo, finmind, todo, args.years, _parse_date(None))
+    today = _parse_date(None)
+    with job_run(conn, "backfill", today) as run:
+        result = backfill(repo, exchange, todo, args.years, today, auto=True, max_seconds=cfg["max_seconds"])
         run.note(stocks=todo, years=args.years, counts=result, auto=True)
-    print(f"已回補 {'、'.join(todo)}：{json.dumps(result, ensure_ascii=False)}")
+    print(f"本次回補 {len(todo)} 檔，{json.dumps(result, ensure_ascii=False)}")
 
 
 def cmd_screen(args) -> None:
@@ -897,8 +880,8 @@ def cmd_screen(args) -> None:
 
     from engine.screen import render_report, run_screen
 
-    settings, conn, repo, exchange, finmind = _services()
-    result = run_screen(repo, exchange, finmind, settings.plan.watchlist_limit)
+    settings, conn, repo, exchange = _services()
+    result = run_screen(repo, exchange, settings.plan.watchlist_limit)
     report = render_report(result)
     print(report)
     out = Path(args.out or f"reports/screen-{result['as_of']}.md")
@@ -910,7 +893,7 @@ def cmd_screen(args) -> None:
             cur.executemany("INSERT INTO watchlist (stock_id, note) VALUES (%s, %s) ON CONFLICT DO NOTHING",
                             [(c.stock_id, note) for c in result["picks"]])
         conn.commit()
-        print(f"已加入自選股 {len(result['picks'])} 檔；每日排程會依 FinMind 額度自動回補歷史")
+        print(f"已加入自選股 {len(result['picks'])} 檔；每日排程會分批回補歷史")
 
 
 def cmd_backtest(args) -> None:
@@ -1018,8 +1001,8 @@ def cmd_setup_study(args) -> None:
 def cmd_backtest_data(args) -> None:
     from engine.backtest.runner import refresh_history
 
-    settings, conn, repo, exchange, finmind = _services()
-    counts = refresh_history(settings, repo, exchange, finmind, args.years, _parse_date(None))
+    settings, conn, repo, exchange = _services()
+    counts = refresh_history(settings, repo, exchange, args.years, _parse_date(None))
     print("已更新大盤歷史：" + "、".join(f"{k} {v}" for k, v in counts.items()))
 
 
@@ -1042,7 +1025,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--require-margin", action="store_true", help="晚間補抓：等到當日融資融券公布（最多 --wait-minutes）")
     p.set_defaults(func=cmd_fetch)
 
-    p = sub.add_parser("backfill", help="回補自選股歷史資料（使用 FinMind 額度）")
+    p = sub.add_parser("backfill", help="回補自選股歷史資料（使用交易所公開資料）")
     p.add_argument("--years", type=int, default=5)
     p.add_argument("stocks", nargs="*", help="股票代號，省略則為全部自選股")
     p.set_defaults(func=cmd_backfill)
@@ -1136,9 +1119,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("sync-config", help="把方案與風控設定寫入資料庫供網站使用").set_defaults(func=cmd_sync_config)
 
     p = sub.add_parser("backfill-new", help="自動回補歷史不足的自選股與持股")
-    # FinMind 一次查詢回傳整段期間，5 年與 3 年呼叫次數相同；回測需要 240 日股價＋3 年自身歷史
     p.add_argument("--years", type=int, default=5)
-    p.add_argument("--limit", type=int, default=0, help="每次最多回補幾檔；0＝依本小時剩餘 FinMind 額度自動決定")
+    p.add_argument("--limit", type=int, default=0, help="每次最多回補幾檔；0＝依 sources.yaml 批次設定")
     p.set_defaults(func=cmd_backfill_new)
 
     p = sub.add_parser("screen", help="全市場潛力股篩選（--apply 加入自選股）")
@@ -1203,6 +1185,8 @@ def main(argv: list[str] | None = None) -> None:
 
     load_dotenv()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    # HTTP 請求網址可能含自選股代號與金鑰，公開的 Actions 只記錄作業摘要。
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     args = build_parser().parse_args(argv)
     args.func(args)
 
