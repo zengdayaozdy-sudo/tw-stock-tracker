@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 from dataclasses import replace
 from itertools import product
@@ -18,6 +19,7 @@ from engine.config import load_settings
 
 MIN_SCORE = "scoring.selection.min_total"
 POSITION_LIMIT = "risk.position.max_position_pct"
+RISK_FIELDS = ("start", "end", "total_return", "cagr", "max_drawdown", "trades", "win_rate")
 REPLAY_KEYS = {MIN_SCORE, "risk.exit.min_score", POSITION_LIMIT,
                "risk.take_profit.trailing_percent", "risk.exit.breakeven_at", "risk.position.risk_per_trade",
                "risk.position.max_holdings", "risk.exit.trailing_activation", "risk.exit.bearish_exit_gain",
@@ -101,10 +103,14 @@ def choose(rows, obj, fold=None):
     return -max(valid)[1] if valid else None
 
 
+def stress_eligible(rows, objective):
+    return [i for i, row in enumerate(rows)
+            if Trial({}, row["metrics"], 0).feasible(objective)
+            and Trial({}, row["stress"], 0).feasible(objective)]
+
+
 def stress_results(rows, objective):
-    passed = [i for i, row in enumerate(rows)
-              if Trial({}, row["metrics"], 0).feasible(objective)
-              and Trial({}, row["stress"], 0).feasible(objective)]
+    passed = stress_eligible(rows, objective)
     return {"passed": len(passed),
             "best_stress": max(passed, key=lambda i: Trial({}, rows[i]["metrics"], 0).key(objective), default=None)}
 
@@ -118,6 +124,44 @@ def quarterly_windows(calendar, stop):
         dates = calendar[(quarters >= q) & (quarters <= q + 3)]
         if len(dates.to_period("M").unique()) == 12:
             yield dates
+
+
+def annual_tests(ctx, plans, settings, changes, periods, slip):
+    for dates in periods:
+        metrics, _ = replay(ctx, plans, settings, changes, dates, stress=slip)
+        yield {"slippage": slip, **{k: metrics[k] for k in RISK_FIELDS}}
+
+
+def deep_stress(ctx, plans, settings, summary, extra_slippage):
+    """只看調參區間，按最不利滑價下的年化比較。原有排名與正式設定不受影響。"""
+    periods = list(quarterly_windows(ctx.calendar, ctx.stop))
+    if not periods:
+        raise BacktestError("完整壓力測試至少需要一個四季區間")
+    slips = sorted({summary["slippage"], summary["stress_slippage"], *extra_slippage})
+    if len(slips) < 2 or any(not 0 <= v < 1 for v in slips):
+        raise BacktestError("至少需要兩種不同滑價，介於 0（含）到 1（不含）")
+    objective = summary["objective"]
+    results = []
+    for index in stress_eligible(summary["trials"], objective):
+        row = summary["trials"][index]
+        by_slip = {summary["slippage"]: row["metrics"], summary["stress_slippage"]: row["stress"]}
+        full, rolling = [], []
+        for slip in slips:
+            metrics = by_slip.get(slip)
+            if metrics is None:
+                metrics, _ = replay(ctx, plans, settings, row["changes"], stress=slip)
+            full.append({"slippage": slip, **{k: metrics[k] for k in RISK_FIELDS}})
+            rolling.extend(annual_tests(ctx, plans, settings, row["changes"], periods, slip))
+        worst = min(m["max_drawdown"] for m in full + rolling)
+        breaches = sum(m["max_drawdown"] < objective["max_drawdown"] for m in rolling)
+        passed = not breaches and all(Trial({}, m, 0).feasible(objective) for m in full)
+        results.append({"trial": index, "eligible": passed, "min_cagr": min(m["cagr"] for m in full),
+                        "worst_drawdown": worst, "breaches": breaches, "full": full, "windows": rolling})
+        print(f"已檢查 {len(results)}/{summary['passed']} 組", flush=True)
+    best = max((r for r in results if r["eligible"]),
+               key=lambda r: (r["min_cagr"], r["worst_drawdown"], -r["trial"]), default=None)
+    return {"slippages": slips, "periods": len(periods), "results": results,
+            "passed": sum(r["eligible"] for r in results), "best": best["trial"] if best else None}
 
 
 def stability(ctx, plans, settings, summary, extra_slippage):
@@ -141,10 +185,8 @@ def stability(ctx, plans, settings, summary, extra_slippage):
     result = []
     for index, name in checks.items():
         for slip in slips:
-            tests = []
-            for dates in periods:
-                m, _ = replay(ctx, plans, settings, trials[index]["changes"], dates, stress=slip)
-                tests.append({k: m[k] for k in ("start", "end", "total_return", "max_drawdown", "trades")})
+            stats = annual_tests(ctx, plans, settings, trials[index]["changes"], periods, slip)
+            tests = [{k: m[k] for k in ("start", "end", "total_return", "max_drawdown", "trades")} for m in stats]
             returns = [t["total_return"] for t in tests]
             drawdowns = [t["max_drawdown"] for t in tests]
             result.append({"trial": index, "name": name, "slippage": slip, "windows": tests,
@@ -247,6 +289,23 @@ def render(summary):
         for r in summary["stability"]:
             lines.append(f"| {r['name']} | {r['slippage']:.2%} | {pct(r['median_return'])} | "
                          f"{pct(r['lowest_return'])} | {pct(r['worst_drawdown'])} | {r['breaches']}/{len(r['windows'])} |")
+    if "deep_stress" in summary:
+        audit = summary["deep_stress"]
+        count = len(audit["slippages"]) * (audit["periods"] + 1)
+        lines += ["", "## 雙重合格組的完整壓力測試", "",
+                  f"共 {len(audit['results'])} 組，每組比較 {count} 個情境。"
+                  f"所有情境均符合回撤目標，且各種滑價下完整調參期均達最低交易筆數的有 {audit['passed']} 組。"
+                  "各一年期互相重疊。僅依調參期資料篩選，沒有另用最近一年挑選。", ""]
+        if audit["best"] is None:
+            lines.append("沒有通過全部條件的組合。")
+        else:
+            lines.append(f"通過者按不同滑價下的最低年化報酬排序，首位為 {changes(audit['best'])}。")
+        if audit["results"]:
+            lines += ["", "| 組合編號 | 最低年化 | 最深回撤 | 一年期超標次數 | 通過全部條件 |",
+                      "|---:|---:|---:|---:|---|"]
+            for r in audit["results"]:
+                lines.append(f"| {r['trial']} | {pct(r['min_cagr'])} | {pct(r['worst_drawdown'])} | "
+                             f"{r['breaches']}/{len(r['windows'])} | {'是' if r['eligible'] else '否'} |")
     if "review" in summary:
         lines += ["", "## 近一年歷史重播", "", "此期間與先前研究重疊，屬歷史對照，未用來計算排名。"
                   "各組均從現金開始。", "", *header]
@@ -272,7 +331,7 @@ def save(summary, out):
     (out / "weekly.md").write_text(render(summary), encoding="utf-8")
 
 
-def main():
+def main(*, all_stress=False):
     from engine.db import connect
     from engine.repository import Repository
 
@@ -297,10 +356,15 @@ def main():
         if len(rows) % 10 == 0:
             print(f"已完成 {len(rows)} 組", flush=True)
     summary = evaluate_search(ctx, plans, settings, cfg, rows)
-    summary["stability"] = stability(ctx, plans, settings, summary, cfg["weekly"].get("rolling_extra_slippage", []))
+    extra = cfg["weekly"].get("rolling_extra_slippage", [])
+    summary["stability"] = stability(ctx, plans, settings, summary, extra)
+    if all_stress:
+        summary["deep_stress"] = deep_stress(ctx, plans, settings, summary, extra)
     summary["fingerprint"] = fingerprint(settings, ctx)
     save(summary, Path("reports"))
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--all-stress", action="store_true", help="額外檢查所有雙重合格組的滑價與分季回撤")
+    main(all_stress=parser.parse_args().all_stress)

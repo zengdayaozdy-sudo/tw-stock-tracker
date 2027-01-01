@@ -657,12 +657,14 @@ class Repository:
 
 
     def set_pledge_ratios(self, ratios: dict[str, float], as_of: date) -> int:
-        """董監質押比：彙總表只列質押比較高的公司，沒列出的視為 0。"""
+        """只更新彙總表中明列的公司，包括明列的零值。舊表不可蓋掉較新的數據。"""
+        if not ratios:
+            return 0
         with self.conn.cursor() as cur:
-            cur.execute("UPDATE stocks SET pledge_ratio = 0, pledge_date = %s", (as_of,))
-            cur.executemany("UPDATE stocks SET pledge_ratio = %s, pledge_date = %s WHERE stock_id = %s",
-                            [(v, as_of, k) for k, v in ratios.items()])
-        return len(ratios)
+            cur.executemany("UPDATE stocks SET pledge_ratio = %s, pledge_date = %s WHERE stock_id = %s "
+                            "AND (pledge_date IS NULL OR pledge_date <= %s)",
+                            [(v, as_of, k, as_of) for k, v in ratios.items()])
+            return cur.rowcount
 
     def market_caps(self, ids: list[str]) -> dict[str, float | None]:
         if not ids:

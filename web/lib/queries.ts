@@ -408,8 +408,15 @@ export async function sourceCoverage() {
       (SELECT max(date) FROM daily_prices WHERE date <= ${today}::date),
       (SELECT max(date) FROM market_series WHERE series = 'taiex' AND date <= ${today}::date)
     ) AS day),
-    periods AS (SELECT ${revenue}::text AS month, ${quarter}::text AS quarter)
+    periods AS (SELECT ${revenue}::text AS month, ${quarter}::text AS quarter,
+      (SELECT max(h.date) FROM chips h JOIN tracked USING (stock_id)
+       WHERE h.major_holder_pct BETWEEN 0 AND 100 AND h.date <= ${today}::date) AS holder_day,
+      (SELECT max(s.pledge_date) FROM stocks s JOIN tracked USING (stock_id)
+       WHERE s.pledge_ratio BETWEEN 0 AND 100 AND s.pledge_date <= ${today}::date) AS pledge_day)
     SELECT latest.day, periods.month, periods.quarter, count(t.stock_id)::int AS total,
+           periods.holder_day, periods.pledge_day,
+           count(*) FILTER (WHERE h.major_holder_pct BETWEEN 0 AND 100)::int AS holders,
+           count(*) FILTER (WHERE s.pledge_ratio BETWEEN 0 AND 100)::int AS pledges,
            count(*) FILTER (WHERE p.low > 0 AND p.open BETWEEN p.low AND p.high AND p.close BETWEEN p.low AND p.high
              AND p.volume > 0 AND p.turnover > 0)::int AS prices,
            count(*) FILTER (WHERE v.pb IS NOT NULL AND v.dividend_yield IS NOT NULL)::int AS valuations,
@@ -429,11 +436,13 @@ export async function sourceCoverage() {
     LEFT JOIN daily_prices p ON p.stock_id=t.stock_id AND p.date=latest.day
     LEFT JOIN valuations v ON v.stock_id=t.stock_id AND v.date=latest.day
     LEFT JOIN chips c ON c.stock_id=t.stock_id AND c.date=latest.day
+    LEFT JOIN chips h ON h.stock_id=t.stock_id AND h.date=periods.holder_day
+    LEFT JOIN stocks s ON s.stock_id=t.stock_id AND s.pledge_date=periods.pledge_day
     LEFT JOIN financials m ON m.stock_id=t.stock_id AND m.period_type='month' AND m.period=periods.month
       AND m.published_date <= ${today}::date
     LEFT JOIN financials q ON q.stock_id=t.stock_id AND q.period_type='quarter' AND q.period=periods.quarter
       AND q.published_date <= ${today}::date
-    GROUP BY latest.day, periods.month, periods.quarter`;
+    GROUP BY latest.day, periods.month, periods.quarter, periods.holder_day, periods.pledge_day`;
   const stocks = [
     ["收盤行情", "prices"], ["估值", "valuations"], ["三大法人", "institutional"],
     ["外資持股", "holding"], ["融資融券", "margin"], ["借券賣出", "sbl"],
@@ -442,11 +451,17 @@ export async function sourceCoverage() {
     name, period: (key === "revenue" ? row.month : key === "reports" ? row.quarter : row.day) as string | null,
     available: Number(row[key]), total: Number(row.total),
   }));
+  // 週檔和出表日期不固定的資料另列。涵蓋率只描述該期，不能代表行情已更新。
+  const ownership = [
+    ["集保大戶持股", "holders", "holder_day"], ["董監質押比", "pledges", "pledge_day"],
+  ].map(([name, key, day]) => ({
+    name, period: row[day] as string | null, available: Number(row[key]), total: Number(row.total),
+  }));
   const markets = [
     ["加權指數", "taiex", "證交所"], ["0050", "etf_0050", "證交所"], ["外資台指期淨未平倉", "foreign_tx_oi", "期交所"],
     ["美元即期中價", "usd_twd", "臺灣銀行"], ["費城半導體指數", "sox", "Nasdaq"], ["台積電 ADR", "tsm_adr", "Nasdaq"],
   ].map(([name, key, primary]) => ({ name, primary, date: (row.series?.[key] ?? null) as string | null }));
-  return { stocks, markets };
+  return { stocks, ownership, markets };
 }
 
 export async function lastHeartbeat(job: string) {

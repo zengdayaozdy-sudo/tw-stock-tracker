@@ -111,10 +111,12 @@ def fetch_daily(
     except Exception as e:
         result.quality.warnings.append(f"借券賣出餘額抓取失敗：{e}")
 
-    # 董監質押比（約每月更新一次的彙總表）
+    # 董監質押比依交易所實際出表日更新。
     try:
         ratios, as_of = exchange.pledge_ratios()
-        if as_of:
+        if as_of and as_of > trade_date:
+            result.quality.warnings.append("董監質押彙總表晚於指定交易日，保留既有資料")
+        elif as_of:
             result.counts["pledge"] = repo.set_pledge_ratios({k: v for k, v in ratios.items() if k in known}, as_of)
     except Exception as e:
         result.quality.warnings.append(f"董監質押比抓取失敗：{e}")

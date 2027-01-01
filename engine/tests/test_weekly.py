@@ -133,6 +133,7 @@ def test_stability_freezes_candidates_and_reports_breaches(monkeypatch):
         seen.append((changes, calendar[0], stress))
         value = 0.05 if calendar[0].month == 1 else -0.01
         return dict(start=str(calendar[0].date()), end=str(calendar[-1].date()), total_return=value, trades=21,
+                    cagr=value, win_rate=0.5,
                     max_drawdown=-0.15 if stress < 0.005 else -0.18), {}
 
     monkeypatch.setattr(weekly, "replay", replay)
@@ -148,3 +149,49 @@ def test_stability_freezes_candidates_and_reports_breaches(monkeypatch):
     with pytest.raises(BacktestError, match="滑價"):
         weekly.stability(ctx, {}, S, only_base, [-0.001])
     assert summary["best_stress"] == 2 and trials[0]["changes"] == {}
+
+
+def test_deep_stress_checks_every_eligible_candidate_before_ranking(monkeypatch):
+    from types import SimpleNamespace
+
+    from engine.backtest import weekly
+
+    cal = pd.bdate_range("2023-01-03", "2024-03-29")
+    ctx = SimpleNamespace(calendar=cal, stop=date(2024, 3, 31))
+    metric = dict(start="2023-01-03", end="2024-03-29", total_return=0.35, cagr=0.25, max_drawdown=-0.13,
+                  trades=60, win_rate=0.5)
+    trials = [{"changes": {MIN_SCORE: i}, "metrics": metric, "stress": metric} for i in range(60, 65)]
+    trials.append({"changes": {MIN_SCORE: 65}, "metrics": {**metric, "trades": 29}})
+    summary = dict(trials=trials, passed=5, objective=OBJ, slippage=0.001, stress_slippage=0.003)
+    seen = []
+
+    def replay(ctx, plans, settings, changes, calendar=None, stress=None):
+        score = changes[MIN_SCORE]
+        seen.append((score, stress, calendar is None))
+        row = dict(metric)
+        if calendar is None:
+            row.update(cagr={60: 0.40, 61: 0.30, 62: 0.18, 63: 0.20, 64: 0.20}[score])
+            if score == 61 and stress == 0.005:
+                row.update(trades=29)  # 完整區間有一次交易不足
+        else:
+            row.update(trades=10, start=str(calendar[0].date()), end=str(calendar[-1].date()))
+            if score == 60 and stress == 0.002 and calendar[0].month == 4:
+                row.update(max_drawdown=-0.16)  # 單一年度超標
+        return row, {}
+
+    monkeypatch.setattr(weekly, "replay", replay)
+    audit = weekly.deep_stress(ctx, {}, S, summary, [0.005, 0.002, 0.003])
+    assert audit["passed"] == 3 and audit["best"] == 3 and audit["periods"] == 2
+    assert audit["slippages"] == [0.001, 0.002, 0.003, 0.005]
+    assert [r["breaches"] for r in audit["results"]] == [1, 0, 0, 0, 0]
+    assert [r["eligible"] for r in audit["results"]] == [False, False, True, True, True]
+    assert all(len(r["windows"]) == 8 and len(r["full"]) == 4 for r in audit["results"])
+    assert len(seen) == 5 * (8 + 2) and max(x[0] for x in seen) == 64
+    assert "deep_stress" not in summary
+    failed = {**summary, "trials": trials[:2], "passed": 2}
+    assert weekly.deep_stress(ctx, {}, S, failed, [0.002, 0.005])["best"] is None
+    with pytest.raises(BacktestError, match="滑價"):
+        weekly.deep_stress(ctx, {}, S, summary, [1.0])
+    ctx.stop = date(2023, 12, 30)
+    with pytest.raises(BacktestError, match="四季"):
+        weekly.deep_stress(ctx, {}, S, summary, [])

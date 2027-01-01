@@ -215,20 +215,20 @@ def cmd_trading_day(args) -> None:
             f.write(f"open={'true' if is_open else 'false'}\n")
 
 
-def cmd_holders(_args) -> None:
+def cmd_holders(args) -> None:
     """集保股權分散表（每週）：大戶持股比例寫入 chips.major_holder_pct。"""
+    from engine.holder_history import update_holders
     from engine.joblog import job_run
-    from engine.sources.tdcc import parse_distribution
 
-    settings, conn, repo, exchange = _services()
-    cfg = settings.sources["tdcc"]
-    with job_run(conn, "holders", _parse_date(None)) as run:
-        rows = parse_distribution(exchange.http.get_text(cfg["holding_distribution"]), cfg["major_holder_min_level"])
-        known = repo.known_stock_ids()
-        rows = [r for r in rows if r["stock_id"] in known]
-        n = repo.upsert_chips(rows)
-        run.note(rows=n, date=str(rows[0]["date"]) if rows else None)
-    print(f"已更新 {n} 檔大戶持股比例（{rows[0]['date'] if rows else '無資料'}）")
+    _, conn, repo, exchange = _services()
+    today = _parse_date(None)
+    with job_run(conn, "holders", today) as run:
+        result = update_holders(repo, exchange, today, history=args.history)
+        run.note(**result)
+    print(f"{result['date']} 已更新 {result['rows']} 檔大戶持股比例，補入 {result['history_rows']} 筆歷史，"
+          f"待回補 {result['pending_weeks']} 週")
+    for warning in result["warnings"]:
+        print(warning)
 
 
 def cmd_maintenance(args) -> None:
@@ -1163,7 +1163,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--phase", choices=["main", "evening"], default="main", help="main＝收盤後；evening＝晚間補抓")
     p.set_defaults(func=cmd_trading_day)
 
-    sub.add_parser("holders", help="集保股權分散表：大戶持股比例（每週）").set_defaults(func=cmd_holders)
+    p = sub.add_parser("holders", help="集保股權分散表：大戶持股比例（每週）")
+    p.add_argument("--history", action="store_true", help="一併檢查可核對的所有集保週檔，僅補缺值")
+    p.set_defaults(func=cmd_holders)
 
     p = sub.add_parser("maintenance", help="清理過舊的排程紀錄、心跳、新聞")
     p.add_argument("--keep-days", type=int, default=180)

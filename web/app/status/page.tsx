@@ -6,6 +6,7 @@ import { requireSession } from "@/lib/session";
 const JOB_LABELS: Record<string, string> = {
   fetch: "資料抓取", liquidity: "流動性", news: "消息面", score: "評分", filters: "濾網", signals: "買進訊號",
   holdings: "持股檢查", notify: "LINE 報告", alert: "系統警告", backfill: "歷史回補", intraday_alert: "盤中停損提醒",
+  holders: "集保股權分散",
 };
 const STATUS_TAG: Record<string, string> = { success: "ok", failed: "block", skipped: "", running: "warn" };
 const STATUS_LABELS: Record<string, string> = { success: "成功", failed: "失敗", skipped: "略過", running: "執行中" };
@@ -15,6 +16,10 @@ function summary(job: string, d: Record<string, any>): string { // eslint-disabl
   switch (job) {
     case "fetch":
       return d.counts ? `股價 ${d.counts.prices ?? 0}、財報 ${d.counts.financials ?? 0}、補入外資持股 ${d.counts.shareholding ?? 0} 筆` : "";
+    case "holders":
+      return `${d.date ?? ""} 更新 ${d.rows ?? 0} 檔`
+        + (d.history_rows != null ? `，補入 ${d.history_rows} 筆歷史，待回補 ${d.pending_weeks} 週` : "")
+        + (d.warnings?.length ? `，${d.warnings[0]}` : "");
     case "backfill":
       return d.counts ? `股價 ${d.counts.prices ?? 0}、財報 ${d.counts.financials ?? 0}，待回補 ${d.counts.pending ?? 0} 批`
         + (d.counts.warning_count ? `，${d.counts.warning_count} 項提示，${d.counts.warnings?.[0] ?? ""}` : "") : "";
@@ -79,7 +84,7 @@ export default async function StatusPage() {
 
       <div style={{ height: 14 }} />
       <div className="grid two">
-        <Panel icon="database" title="自選股與持股" meta="最新交易日或應有期別">
+        <Panel icon="database" title="自選股與持股" meta="依各資料更新週期">
           <div className="table-wrap">
             <table>
               <thead><tr><th>資料</th><th>日期或期別</th><th className="n">涵蓋檔數</th></tr></thead>
@@ -93,11 +98,21 @@ export default async function StatusPage() {
                     </td>
                   </tr>
                 ))}
+                {coverage.ownership.map((s) => (
+                  <tr key={s.name}>
+                    <td>{s.name}</td>
+                    <td className="num small">{s.period ?? "尚無資料"}</td>
+                    <td className="n">
+                      {s.total ? <span className={`tag${s.available < s.total ? " warn" : ""}`}>{s.available} / {s.total}</span> : "—"}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
           <p className="panel-body small muted">
             行情須有開高低收、成交量與成交金額。估值核對股價淨值比和殖利率。停牌、尚未公告或不適用信用交易時，可能缺少當期數值。
+            集保採每週最後交易日，董監質押比採交易所彙總表出表日。這兩項顯示最近一期的涵蓋檔數。
           </p>
         </Panel>
         <Panel icon="database" title="市場指標" meta="美股採紐約交易日">

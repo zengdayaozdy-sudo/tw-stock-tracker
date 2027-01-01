@@ -174,7 +174,8 @@ def chips(chips_df: pd.DataFrame, prices: pd.DataFrame, cfg: dict, shares: float
 
     holding = c["foreign_holding_pct"].ffill(limit=10)
     margin = c["margin_balance"].ffill(limit=3)
-    major = c["major_holder_pct"].ffill(limit=10)
+    # 集保週檔於該週最後一個交易日盤後公布，原收盤批次未必已取得。下一個交易日才採用。
+    major = c["major_holder_pct"].shift(1).ffill(limit=10)
     m = params["margin_change_days"]
     branches = c["branches"].map(lambda b: (b or {}).get("concentration") if isinstance(b, dict) else np.nan)
 

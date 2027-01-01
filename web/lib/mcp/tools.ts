@@ -438,7 +438,7 @@ export function registerTools(server: McpServer) {
     "get_system_status",
     {
       title: "系統狀態",
-      description: "取得方案模式與功能開關、最近排程紀錄（含失敗原因）、各類股票資料涵蓋檔數與行情最新日期、盤中停損監控最後心跳。排查「今天怎麼沒有報告」時使用。",
+      description: "取得方案與功能開關、排程紀錄、股票資料涵蓋檔數、行情日期及盤中監控最後心跳。ownership 另列集保週檔和董監質押彙總表的實際資料日及該期涵蓋檔數。",
       inputSchema: z.object({ days: z.number().int().min(1).max(14).default(3).describe("排程紀錄往回幾天") }),
       annotations: READ,
     },

@@ -99,8 +99,11 @@ taifex:
 
 tdcc:
   verified: true   # 2026-11-09 實測：CSV，約 7 萬列，只有最新一週
-  # 集保股權分散表（每週），免費模式用
+  # 集保股權分散表由官方提供，歷史歸檔須先核對同週官方資料
   holding_distribution: https://opendata.tdcc.com.tw/getOD.ashx?id=1-5
+  archive: https://raw.githubusercontent.com/wirelessr/tdcc-opendata-archive/main/snapshots/{year}/{day}.csv
+  archive_start: "2026-04-30"
+  weeks_per_run: 4
   major_holder_min_level: 12   # 分級 12（400,001 股以上＝400 張以上）到 15 視為大戶
 
 ai:
@@ -128,6 +131,7 @@ http:
     rate.bot.com.tw: 1
     query1.finance.yahoo.com: 1
     api.nasdaq.com: 1
+    raw.githubusercontent.com: 2
   timeout_seconds: 30
   max_retries: 4
   backoff_base_seconds: 2

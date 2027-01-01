@@ -370,23 +370,28 @@ class ExchangeClient:
         return out
 
     # ---------- 董監質押比 ----------
-    def pledge_ratios(self) -> tuple[dict[str, float], date | None]:
+    def pledge_ratios(self) -> tuple[dict[str, float], date]:
         """董監質權設定占持有股數彙總表：每列是一個級距，公司名稱欄是「代號 名稱 比例」多行文字。"""
         ratios: dict[str, float] = {}
-        latest: date | None = None
+        as_of: date | None = None
         for market in ("twse", "tpex"):
+            before = len(ratios)
             for r in _rows(self.raw(market, "pledge")):
                 d = parse_tw_date(pick(r, "出表日期", "Date"))
-                if d and (latest is None or d > latest):
-                    latest = d
+                if d is None or (as_of is not None and d != as_of):
+                    raise SourceError("董監質押彙總表日期缺漏或不一致")
+                as_of = d
                 text = str(pick(r, "公司名稱", "CompanyName") or "")
                 for line in text.splitlines():
                     parts = line.split()
-                    if len(parts) >= 3 and _is_common_stock(parts[0]):
-                        pct = to_number(parts[-1])
-                        if pct is not None:
-                            ratios[parts[0]] = pct
-        return ratios, latest
+                    if parts and _is_common_stock(parts[0]):
+                        pct = to_number(parts[-1]) if len(parts) >= 3 else None
+                        if pct is None or not 0 <= pct <= 100 or parts[0] in ratios:
+                            raise SourceError(f"董監質押彙總表比例異常或公司重複 {parts[0]}")
+                        ratios[parts[0]] = pct
+            if len(ratios) == before or as_of is None:
+                raise SourceError(f"{market} 董監質押彙總表查無資料")
+        return ratios, as_of
 
     # ---------- 公司資料與交易狀態 ----------
     def companies(self) -> list[dict]:
