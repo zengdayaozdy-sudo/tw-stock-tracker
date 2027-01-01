@@ -129,6 +129,7 @@ def fetch_daily(
     # 4. 月營收與季報、外資持股與近期籌碼缺口
     warnings = result.quality.warnings
     result.counts["financials"] = refresh_financials(repo, exchange, ids, trade_date, warnings)
+    result.counts.update(repair_recent_reports(repo, exchange, ids, trade_date, warnings))
     result.counts.update(refresh_chips(repo, exchange, ids, trade_date, warnings))
 
     # 5. 參考價也包含績效比較基準 0050，避免分割誤算跌幅。
@@ -253,6 +254,80 @@ def refresh_financials(repo: Repository, exchange: ExchangeClient, ids: list[str
     return count
 
 
+def repair_recent_reports(repo, exchange, ids: list[str], today: date, warnings: list[str]) -> dict[str, int]:
+    """補最近十日內已收盤的舊報表。依市場、日期下載，沒有成交的日子不建立籌碼。"""
+    counts = {key + "_history": 0 for key in ("prices", "valuations", "institutional", "margin")}
+    if not ids:
+        return counts
+    start = today - timedelta(days=10)
+    # 收盤行情全日漏抓時採用加權指數日曆。指數尚未更新時，已存的交易日仍可補缺。
+    rows = repo.conn.execute(
+        "WITH days AS (SELECT date FROM market_series WHERE series='taiex' AND date>=%s AND date<%s "
+        "UNION SELECT date FROM daily_prices WHERE date>=%s AND date<%s AND close>0) "
+        "SELECT d.date,s.market,s.stock_id,p.close,p.open,p.high,p.low,p.volume,p.turnover,"
+        "v.pb IS NULL OR v.dividend_yield IS NULL,"
+        "c.foreign_net IS NULL OR c.trust_net IS NULL OR c.dealer_net IS NULL,"
+        "c.margin_balance IS NULL OR c.short_balance IS NULL "
+        "FROM stocks s CROSS JOIN days d LEFT JOIN daily_prices p ON p.stock_id=s.stock_id AND p.date=d.date "
+        "LEFT JOIN valuations v ON v.stock_id=s.stock_id AND v.date=d.date "
+        "LEFT JOIN chips c ON c.stock_id=s.stock_id AND c.date=d.date "
+        "WHERE s.stock_id=ANY(%s) AND (s.listed_date IS NULL OR d.date>=s.listed_date) "
+        "AND (s.delisted_date IS NULL OR d.date<s.delisted_date)", (start, today, start, today, ids))
+    gaps = {}
+    partial_prices = {}
+    for day, market, sid, close, op, high, low, vol, turnover, val, inst, margin in rows:
+        batch = gaps.setdefault((day, market), {})
+        if None in (close, op, high, low, vol, turnover):
+            batch.setdefault("prices", set()).add(sid)
+            partial_prices[sid, day] = dict(close=close, open=op, high=high, low=low, volume=vol, turnover=turnover)
+        if close is None or close <= 0:
+            batch.setdefault("no_close", set()).add(sid)
+        for key, missing in (("valuations", val), ("institutional", inst), ("margin", margin)):
+            if missing:
+                batch.setdefault(key, set()).add(sid)
+    failures = 0
+    for (day, market), batch in sorted(gaps.items(), reverse=True):
+        no_close = batch.get("no_close", set())
+        for key in ("prices", "valuations", "institutional", "margin"):
+            missing = batch.get(key, set())
+            if key != "prices":
+                missing = missing - no_close
+            if not missing:
+                continue
+            try:
+                data = [r for r in archive.daily_archive(exchange, market, key, day)
+                        if r["stock_id"] in missing and r["date"] == day]
+            except DATA_ERRORS as exc:
+                warnings.append(f"{market} {day} {key} 歷史日報補抓失敗 {exc}")
+                failures += 1
+                if failures >= 3:
+                    warnings.append("歷史日報連續失敗，保留缺口至下次更新")
+                    return counts
+                continue
+            failures = 0
+            if key == "prices":
+                accepted = []
+                for r in data:
+                    known = partial_prices[r["stock_id"], day]
+                    if any((r.get(c) or 0) <= 0 for c in known):
+                        continue
+                    if not (r["low"] <= min(r["open"], r["close"]) <= max(r["open"], r["close"]) <= r["high"]):
+                        continue
+                    if any(v is not None and float(v) != r[c] for c, v in known.items()):
+                        warnings.append(f"{market} {day} {r['stock_id']} 行情與已存欄位不一致，略過補抓")
+                        continue
+                    accepted.append(r)
+                data = accepted
+                no_close.difference_update(r["stock_id"] for r in data)
+            if key in ("prices", "valuations"):
+                table = "daily_prices" if key == "prices" else "valuations"
+                n = repo.upsert(table, data, missing_only=True)
+            else:
+                n = repo.upsert_chips(data, missing_only=True)
+            counts[key + "_history"] += n
+    return counts
+
+
 def refresh_chips(repo, exchange, ids: list[str], today: date, warnings: list[str]) -> dict[str, int]:
     counts = {"shareholding": 0, "sbl_history": 0}
     if not ids:
@@ -262,6 +337,8 @@ def refresh_chips(repo, exchange, ids: list[str], today: date, warnings: list[st
             "SELECT p.date, s.market, p.stock_id, c.foreign_holding_pct IS NULL, c.sbl_balance IS NULL "
             "FROM daily_prices p JOIN stocks s USING (stock_id) LEFT JOIN chips c USING (stock_id,date) "
             "WHERE p.stock_id = ANY(%s) AND p.date BETWEEN %s AND %s AND p.close > 0 "
+            "AND (s.listed_date IS NULL OR p.date>=s.listed_date) "
+            "AND (s.delisted_date IS NULL OR p.date<s.delisted_date) "
             "AND (c.foreign_holding_pct IS NULL OR c.sbl_balance IS NULL)",
             (ids, today - timedelta(days=10), today))
         gaps = {}

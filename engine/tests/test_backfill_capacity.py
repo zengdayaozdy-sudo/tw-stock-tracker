@@ -83,7 +83,8 @@ def test_screen_fetches_only_the_missing_day_for_two_issuers(monkeypatch):
     calls = []
     db_rows = [(sid, day, 99) for sid in ids for day in days[-240:] if day != days[-2] or sid == "6488"]
     repo = SimpleNamespace(stock_markets=lambda ids: {"2317": "twse", "2330": "twse", "6488": "tpex"},
-                           closes=lambda *args: db_rows, series=lambda *args: [(d, 1) for d in days])
+                           listing_dates=lambda ids: {}, closes=lambda *args: db_rows,
+                           series=lambda *args: [(d, 1) for d in days])
 
     def daily(ex, board, key, day):
         calls.append((board, key, day))
@@ -119,9 +120,34 @@ def test_financial_alias_preserves_existing_bank_profit(seeded):
 def test_new_watchlist_with_market_prices_still_needs_reports(seeded):
     repo = seeded
     dates = [D - timedelta(days=i * 2) for i in range(240)]
+    repo.conn.execute("UPDATE stocks SET listed_date=%s WHERE stock_id='2330'", (dates[-1],))
     repo.upsert("daily_prices", [{"stock_id": "2330", "date": day, "close": 15} for day in dates])
     assert pending_stocks(repo, ["2330"], 240, 8) == ["2330"]
     repo.upsert("financials", [{"stock_id": "2330", "period_type": kind, "period": p,
                                "published_date": dates[-1], "metrics": {"EPS": 7, "revenue": 100}}
                               for kind, p in [("month", "2025-07"), ("quarter", "2025Q2")]])
     assert not pending_stocks(repo, ["2330"], 240, 8)
+
+
+def test_prelisting_quotes_do_not_satisfy_a_new_listing(seeded):
+    seeded.upsert("daily_prices", [{"stock_id": "2330", "date": D - timedelta(days=10), "close": 60}])
+    assert pending_stocks(seeded, ["2330"], 1, 8) == ["2330"]
+    seeded.upsert("daily_prices", [{"stock_id": "2330", "date": D, "close": 100}])
+    assert not pending_stocks(seeded, ["2330"], 1, 8)
+
+
+def test_screen_never_requests_the_days_before_listing(seeded, monkeypatch):
+    from engine.history import screen_prices
+
+    days = [D - timedelta(days=i) for i in (3, 2, 1, 0)]
+    seeded.upsert("market_series", [{"date": day, "series": "taiex", "value": 20000} for day in days])
+    calls = []
+
+    def daily(ex, board, key, day):
+        calls.append(day)
+        return [{"stock_id": "2330", "date": day, "close": 100}]
+
+    monkeypatch.setattr("engine.sources.archive.daily_archive", daily)
+    prices, warnings = screen_prices(seeded, None, ["2330"], days[0], D, lambda msg: None, need=4)
+    assert not warnings and calls == [D, days[-2]]
+    assert set(prices["2330"]) == set(days[-2:])

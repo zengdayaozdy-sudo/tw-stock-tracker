@@ -10,7 +10,7 @@ from pathlib import Path
 from engine.adjust import adjust_points
 from engine.backtest.plan import Planner
 from engine.backtest.report import build_metrics, cagr, max_drawdown
-from engine.backtest.runner import BacktestError, _groups_of, apply_overrides, load_context, periods
+from engine.backtest.runner import BacktestError, _groups_of, apply_overrides, fingerprint, load_context, periods
 from engine.backtest.sim import simulate
 from engine.backtest.tune import Trial, _as_overrides, current_value, load_tune_config
 from engine.config import load_settings
@@ -206,6 +206,8 @@ def render(summary):
               "- 未計入 Finnhub 國際事件。滑價依模擬器成交範圍及限價規則套用。",
               "- 收盤形成訊號，次一交易日限價買進。買進當日收盤後才掛停損，未模擬同日盤中停損。",
               "- 分段驗證仍受既有選股及歷史研究影響。回測獲利及回撤均不保證延續。", ""]
+    if "fingerprint" in summary:
+        lines += [f"回測輸入指紋 `{summary['fingerprint']}`", ""]
     return "\n".join(lines)
 
 
@@ -239,7 +241,9 @@ def main():
         rows.append(trial(ctx, plans, settings, changes, splits))
         if len(rows) % 10 == 0:
             print(f"已完成 {len(rows)} 組", flush=True)
-    save(evaluate_search(ctx, plans, settings, cfg, rows), Path("reports"))
+    summary = evaluate_search(ctx, plans, settings, cfg, rows)
+    summary["fingerprint"] = fingerprint(settings, ctx)
+    save(summary, Path("reports"))
 
 
 if __name__ == "__main__":

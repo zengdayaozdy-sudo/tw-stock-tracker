@@ -33,6 +33,8 @@ def pending_stocks(repo, ids: list[str], need: int, limit: int) -> list[str]:
         cur.execute(
             "WITH history AS (SELECT s.stock_id,s.listed_date,min(p.date) first_day,max(p.date) last_day,count(p.date) n "
             "FROM stocks s LEFT JOIN daily_prices p ON s.stock_id=p.stock_id AND p.close>0 "
+            "AND (s.listed_date IS NULL OR p.date>=s.listed_date) "
+            "AND (s.delisted_date IS NULL OR p.date<s.delisted_date) "
             "WHERE s.stock_id=ANY(%s) AND NOT (s.stock_id=ANY(%s)) GROUP BY s.stock_id,s.listed_date) "
             "SELECT h.stock_id FROM history h WHERE (n < %s AND (first_day IS NULL OR listed_date IS NULL "
             "OR first_day > listed_date + 7)) OR (last_day-first_day >= 240 AND 2 > "
@@ -121,9 +123,7 @@ def backfill(repo, exchange, ids: list[str], years: int, today: date, *, auto=Fa
     markets = repo.stock_markets(ids)
     if set(ids) != markets.keys() or not set(markets.values()) <= {"twse", "tpex"}:
         raise ValueError("回補標的缺少上市櫃市場資料，請先更新股票清單")
-    with repo.conn.cursor() as cur:
-        cur.execute("SELECT stock_id, listed_date FROM stocks WHERE stock_id=ANY(%s)", (ids,))
-        listed = {sid: day or date.min for sid, day in cur.fetchall()}
+    listed = dict.fromkeys(ids, date.min) | repo.listing_dates(ids)
     deadline = time.monotonic() + max_seconds
     key = AUTO_KEY if auto else MANUAL_KEY
     state = repo.setting(key) or {}
@@ -221,6 +221,7 @@ def screen_prices(repo, exchange, ids, start, end, log, *, need=240):
     if not ids:
         return {}, []
     markets = repo.stock_markets(ids)
+    listed = repo.listing_dates(ids)
     values, errors = defaultdict(dict), []
     for sid, d, close in repo.closes(ids, start, end):
         if close > 0:
@@ -233,6 +234,7 @@ def screen_prices(repo, exchange, ids, start, end, log, *, need=240):
     failed = set()
     for i, day in enumerate(reversed(days), 1):
         for board, pending in active.items():
+            pending.difference_update({s for s in pending if day < listed.get(s, date.min)})
             missing = {s for s in pending if day not in values[s]}
             if missing:
                 try:

@@ -23,7 +23,7 @@ from engine.backtest.plan import Planner
 from engine.backtest.report import build_metrics, render_markdown
 from engine.backtest.sim import simulate
 from engine.config import ConfigError, Settings, _validate_scoring
-from engine.repository import Repository
+from engine.repository import LISTED_HISTORY_SQL, Repository
 from engine.scoring.loader import load_frames, load_groups
 
 log = logging.getLogger(__name__)
@@ -100,8 +100,8 @@ def trading_calendar(repo: Repository, start: date, end: date, ids: list[str]) -
     days = [d for d, _ in repo.series("taiex", start, end)]
     if not days:
         with repo.conn.cursor() as cur:
-            cur.execute("SELECT DISTINCT date FROM daily_prices WHERE stock_id = ANY(%s) AND date BETWEEN %s AND %s "
-                        "ORDER BY date", (ids, start, end))
+            cur.execute("SELECT DISTINCT date FROM daily_prices " + LISTED_HISTORY_SQL + " ORDER BY date",
+                        (ids, start, end))
             days = [r[0] for r in cur.fetchall()]
     return pd.DatetimeIndex(pd.to_datetime(days))
 
@@ -118,22 +118,6 @@ def _ensure_connection(repo: Repository) -> None:
         repo.conn.rollback()
     except psycopg.Error:
         repo.conn = connect()
-
-
-def fingerprint(settings: Settings, ids: list[str], repo: Repository, start: date, end: date) -> str:
-    cfg = {k: getattr(settings, k) for k in OVERRIDABLE}
-    with repo.conn.cursor() as cur:
-        cur.execute("SELECT count(*), max(date), sum(close) FROM daily_prices WHERE stock_id = ANY(%s) AND date <= %s",
-                    (ids, end))
-        prices = cur.fetchone()
-        cur.execute("SELECT count(*), max(published_date) FROM financials WHERE stock_id = ANY(%s)", (ids,))
-        fins = cur.fetchone()
-        cur.execute("SELECT series, count(*), max(date) FROM market_series WHERE date <= %s GROUP BY 1 ORDER BY 1",
-                    (end,))
-        series = cur.fetchall()
-    payload = json.dumps({"plan": settings.plan.name, "cfg": cfg, "ids": ids, "start": start, "end": end,
-                          "prices": prices, "fins": fins, "series": series}, sort_keys=True, default=str)
-    return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
 
 def _groups_of(groups: dict[str, tuple[str, set[str]]]) -> dict[str, list[str]]:
@@ -163,6 +147,33 @@ class Context:
     planner: Planner | None = None
 
 
+def fingerprint(settings: Settings, ctx: Context) -> str:
+    """對這次實際載入的觀測做摘要，回補籌碼或重編財報也能分辨版本。"""
+    digest = hashlib.sha256()
+
+    def add(value):
+        digest.update(json.dumps(value, ensure_ascii=False, sort_keys=True, default=str,
+                                 separators=(",", ":")).encode())
+        digest.update(b"\n")
+
+    cfg = {name: getattr(settings, name) for name in OVERRIDABLE}
+    groups = {name: (kind, sorted(members)) for name, (kind, members) in ctx.groups.items()}
+    add((settings.plan.name, sorted(settings.plan.features), cfg, ctx.start, ctx.stop, ctx.calendar.date.tolist(),
+         ctx.series, ctx.shares, groups, ctx.adj_0050))
+    # 所有股票共用同一份比較基準，包括調參區間以前的觀測。
+    benchmark = next((f.benchmark for f in ctx.frames.values() if f.benchmark is not None), None)
+    if benchmark is not None:
+        add(benchmark.to_json(orient="split", date_format="iso", double_precision=15))
+    for sid, f in sorted(ctx.frames.items()):
+        add((sid, f.industry, f.shares, f.pledge))
+        for df in (f.prices, f.valuations, f.chips):
+            # 以日期為索引。以欄名區分空表與資料格式變更。
+            add(df.to_json(orient="split", date_format="iso", double_precision=15))
+        financials = f.financials.sort_values(["period_type", "period"])
+        add(financials.to_dict("records"))
+    return digest.hexdigest()[:16]
+
+
 def load_context(settings: Settings, repo: Repository, start: date, stop: date) -> Context:
     ids, warnings = universe_for_backtest(settings, repo)
     if not ids:
@@ -185,7 +196,7 @@ def load_context(settings: Settings, repo: Repository, start: date, stop: date) 
         raise BacktestError(f"{start} 至 {stop} 只有 {len(calendar)} 個交易日，資料不足")
     if not series["taiex"]:
         warnings.append("沒有加權指數歷史，大盤燈號與族群相對報酬不完整（執行 backtest-data）")
-    adj_0050 = repo.adjustments(["0050"]).get("0050")
+    adj_0050 = [(d, f) for d, f in repo.adjustments(["0050"]).get("0050", []) if d <= stop]
     return Context(start, stop, frames, groups, series, shares, names, calendar, adj_0050, warnings)
 
 
@@ -238,7 +249,7 @@ def run_backtest(settings: Settings, repo: Repository, period: str = "tune", end
 
     ctx = load_context(settings, repo, start, stop)
     warnings = ctx.warnings
-    fp = fingerprint(settings, list(ctx.frames), repo, start, stop)
+    fp = fingerprint(settings, ctx)
     # 資料都已讀進記憶體：先結束讀取交易。模擬可能跑十幾分鐘，期間不再碰資料庫，
     # 連線可能被資料庫閒置斷線，存檔前再確認並重連
     repo.conn.rollback()

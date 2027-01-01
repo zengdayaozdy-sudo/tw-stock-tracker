@@ -7,7 +7,7 @@ from datetime import date, timedelta
 import pandas as pd
 
 from engine.adjust import adjust_prices
-from engine.repository import Repository
+from engine.repository import LISTED_HISTORY_SQL, Repository
 from engine.scoring.indicators import StockFrames
 from engine.scoring.model import ScoreResult
 
@@ -35,17 +35,17 @@ def load_frames(repo: Repository, ids: list[str], as_of: date, lookback_years: i
     with conn.cursor() as cur:
         cur.execute(
             f"SELECT stock_id, date, {', '.join(PRICE_COLS)} FROM daily_prices "
-            "WHERE stock_id = ANY(%s) AND date BETWEEN %s AND %s", (ids, start, as_of))
+            + LISTED_HISTORY_SQL, (ids, start, as_of))
         prices = _split(_frame(cur.fetchall(), PRICE_COLS, PRICE_COLS), PRICE_COLS)
 
         cur.execute(
             f"SELECT stock_id, date, {', '.join(CHIP_COLS)} FROM chips "
-            "WHERE stock_id = ANY(%s) AND date BETWEEN %s AND %s", (ids, start, as_of))
+            + LISTED_HISTORY_SQL, (ids, start, as_of))
         chips = _split(_frame(cur.fetchall(), CHIP_COLS, CHIP_COLS[:-1]), CHIP_COLS)
 
         cur.execute(
             f"SELECT stock_id, date, {', '.join(VALUATION_COLS)} FROM valuations "
-            "WHERE stock_id = ANY(%s) AND date BETWEEN %s AND %s", (ids, start, as_of))
+            + LISTED_HISTORY_SQL, (ids, start, as_of))
         valuations = _split(_frame(cur.fetchall(), VALUATION_COLS, VALUATION_COLS), VALUATION_COLS)
 
         # 只取當時已公布的財報
@@ -61,7 +61,7 @@ def load_frames(repo: Repository, ids: list[str], as_of: date, lookback_years: i
         for sid, ind, cap, shares, pdate, pratio in cur.fetchall():
             meta[sid] = (ind, float(cap) if cap is not None else None)
             extra[sid] = (float(shares) if shares else None,
-                          (pdate, float(pratio)) if pdate is not None and pratio is not None else None)
+                          (pdate, float(pratio)) if pdate is not None and pdate <= as_of and pratio is not None else None)
 
         # 加權指數（相對強弱的比較基準）
         cur.execute("SELECT date, value FROM market_series WHERE series = 'taiex' AND date BETWEEN %s AND %s "

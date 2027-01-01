@@ -7,6 +7,12 @@ from collections.abc import Iterable
 from datetime import date, datetime
 from typing import Any
 
+# 舊行情可能混入興櫃成交。上市櫃模型的均線、量能、籌碼與估值應採相同交易期間。
+LISTED_HISTORY_SQL = (
+    "JOIN stocks USING (stock_id) WHERE stock_id = ANY(%s) AND date BETWEEN %s AND %s "
+    "AND (listed_date IS NULL OR date >= listed_date) AND (delisted_date IS NULL OR date < delisted_date)"
+)
+
 UPSERT_SPECS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     # 資料表: (主鍵欄位, 其他欄位)
     "daily_prices": (("stock_id", "date"), ("open", "high", "low", "close", "volume", "turnover")),
@@ -133,6 +139,12 @@ class Repository:
             cur.execute("SELECT stock_id, market FROM stocks WHERE stock_id = ANY(%s)", (ids,))
             return dict(cur.fetchall())
 
+    def listing_dates(self, ids: list[str]) -> dict[str, date]:
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT stock_id, listed_date FROM stocks WHERE stock_id=ANY(%s) AND listed_date IS NOT NULL",
+                        (ids,))
+            return dict(cur.fetchall())
+
     def latest_period(self, stock_id: str, period_type: str) -> str | None:
         with self.conn.cursor() as cur:
             cur.execute(
@@ -203,7 +215,7 @@ class Repository:
         with self.conn.cursor() as cur:
             cur.execute(
                 "SELECT stock_id, date, close FROM daily_prices "
-                "WHERE stock_id = ANY(%s) AND date BETWEEN %s AND %s AND close IS NOT NULL ORDER BY date",
+                + LISTED_HISTORY_SQL + " AND close IS NOT NULL ORDER BY date",
                 (ids, start, end),
             )
             return [(s, d, float(c)) for s, d, c in cur.fetchall()]
@@ -360,7 +372,7 @@ class Repository:
         with self.conn.cursor() as cur:
             cur.execute(
                 "SELECT stock_id, date, close, volume FROM daily_prices "
-                "WHERE stock_id = ANY(%s) AND date BETWEEN %s AND %s AND close IS NOT NULL ORDER BY date",
+                + LISTED_HISTORY_SQL + " AND close IS NOT NULL ORDER BY date",
                 (ids, start, end),
             )
             return [(s, d, float(c), float(v or 0)) for s, d, c, v in cur.fetchall()]

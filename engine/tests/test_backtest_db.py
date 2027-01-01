@@ -5,7 +5,7 @@ from datetime import date
 
 import pytest
 
-from engine.backtest.runner import BacktestError, run_backtest
+from engine.backtest.runner import BacktestError, fingerprint, load_context, run_backtest
 from engine.config import load_settings
 from engine.repository import Repository
 from engine.tests.test_scoring import AS_OF
@@ -32,6 +32,35 @@ def repo(conn):
 def _settings():
     s = load_settings("free")
     return dataclasses.replace(s, backtest={**s.backtest, "start": "2025-11-03", "holdout_months": 3})
+
+
+def test_fingerprint_tracks_historical_revisions_only_through_cutoff(repo):
+    settings = _settings()
+    stop = date(2026, 8, 6)
+    repo.upsert("financials", [{"stock_id": "1111", "period_type": "quarter", "period": "2026Q1",
+                                "published_date": date(2026, 5, 15), "metrics": {"EPS": 1.5}}])
+
+    def snapshot():
+        return fingerprint(settings, load_context(settings, repo, date(2025, 11, 3), stop))
+
+    original = snapshot()
+    repo.upsert_chips([{"stock_id": "1111", "date": stop, "sbl_balance": 500}])
+    chips = snapshot()
+    assert chips != original
+    repo.upsert_chips([{"stock_id": "1111", "date": stop, "sbl_balance": 501}])
+    revised = snapshot()
+    assert revised != chips
+    repo.conn.execute("UPDATE financials SET metrics=metrics || jsonb_build_object('EPS',101) "
+                      "WHERE stock_id='1111' AND period_type='quarter' AND published_date<=%s", (stop,))
+    restated = snapshot()
+    assert restated != revised
+    repo.upsert("market_series", [{"series": "taiex", "date": stop, "value": 9999}])
+    market = snapshot()
+    assert market != restated
+    repo.upsert_chips([{"stock_id": "1111", "date": AS_OF, "sbl_balance": 1000}])
+    repo.upsert("price_adjustments", [{"stock_id": "0050", "kind": "split", "date": AS_OF,
+                                       "before_price": 200, "after_price": 50}])
+    assert snapshot() == market
 
 
 def test_tune_run_is_reproducible(repo):

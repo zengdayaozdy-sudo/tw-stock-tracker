@@ -66,3 +66,25 @@ def test_score_before_revenue_published(conn):
     conn.commit()
     f = load_frames(repo, ["1111"], date(2026, 11, 6), 3)["1111"]
     assert "2026-10" not in set(f.financials["period"])  # 2026-11-10 才公布
+
+
+def test_listed_history_starts_at_listing_and_excludes_delisted_days(conn):
+    repo = Repository(conn)
+    sid = "1111"
+    listed = date(2026, 1, 5)
+    delisted = date(2026, 1, 7)
+    repo.upsert_stocks([{"stock_id": sid, "name": "測試", "market": "twse", "listed_date": listed}])
+    conn.execute("UPDATE stocks SET delisted_date=%s WHERE stock_id=%s", (delisted, sid))
+    for day in (date(2026, 1, 2), listed, date(2026, 1, 6), delisted):
+        row = {"stock_id": sid, "date": day}
+        repo.upsert("daily_prices", [{**row, "close": 100}])
+        repo.upsert("valuations", [{**row, "pb": 1}])
+        repo.upsert_chips([{**row, "margin_balance": 42}])
+    f = load_frames(repo, [sid], AS_OF, 3)[sid]
+    for df in (f.prices, f.valuations, f.chips):
+        assert list(df.index.date) == [listed, date(2026, 1, 6)]
+    assert load_frames(repo, [sid], date(2026, 1, 2), 3)[sid].prices.empty
+    assert len(repo.closes([sid], date(2026, 1, 1), AS_OF)) == 2
+    assert len(repo.price_panel([sid], date(2026, 1, 1), AS_OF)) == 2
+    # 仍保留原始行情，供日後獨立研究不同交易市場。
+    assert conn.execute("SELECT count(*) FROM daily_prices WHERE stock_id=%s", (sid,)).fetchone()[0] == 4

@@ -1,8 +1,9 @@
 from datetime import date, timedelta
 from types import SimpleNamespace
 
-from engine.pipeline import refresh_chips, refresh_financials
+from engine.pipeline import refresh_chips, refresh_financials, repair_recent_reports
 from engine.repository import Repository
+from engine.sources.common import SourceError
 from engine.sources.markets import missing_points
 from engine.sources.official import foreign_holdings, market_points, monthly_revenue
 from engine.tests.test_repository import _stocks
@@ -56,6 +57,75 @@ def test_recent_gaps_are_filled_once(conn, monkeypatch):
     assert refresh_chips(repo, None, ["2330"], D, [])["shareholding"] == 1
     assert refresh_chips(repo, None, ["2330"], D, [])["shareholding"] == 0
     assert calls == [("twse", "shareholding", before)]
+
+
+def test_recent_reports_recover_missing_day_and_partial_chips(conn, monkeypatch):
+    repo = Repository(conn)
+    _stocks(repo)
+    before = D - timedelta(days=3)
+    ids = ["2330", "2317"]
+    repo.upsert("market_series", [{"series": "taiex", "date": d, "value": 20000}
+                                  for d in (D - timedelta(days=11), before, D)])
+    repo.upsert_chips([{"stock_id": "2330", "date": before, "margin_balance": 3}])
+    calls = []
+
+    def daily(ex, market, key, day):
+        assert market == "twse" and day == before
+        calls.append(key)
+        values = {"prices": dict(open=50, close=51, low=49, high=51, volume=200, turnover=10000),
+                  "valuations": dict(pe=None, pb=1, dividend_yield=0),
+                  "institutional": dict(foreign_net=-3, trust_net=3, dealer_net=0),
+                  "margin": dict(margin_balance=42, short_balance=0)}
+        return [{"stock_id": sid, "date": before, **values[key]} for sid in ids]
+
+    monkeypatch.setattr("engine.sources.archive.daily_archive", daily)
+    counts = repair_recent_reports(repo, None, ids, D, [])
+    assert list(counts.values()) == [2, 2, 2, 2]
+    assert conn.execute("SELECT margin_balance,short_balance,foreign_net,dividend_yield FROM chips "
+                        "JOIN valuations USING(stock_id,date) WHERE stock_id='2330'").fetchone() == (3, 0, -3, 0)
+    assert not any(repair_recent_reports(repo, None, ids, D, []).values())
+    assert calls == ["prices", "valuations", "institutional", "margin"]
+
+
+def test_recent_reports_exclude_suspensions_and_prelisting_and_reject_conflicts(conn, monkeypatch):
+    repo = Repository(conn)
+    _stocks(repo)
+    day = D - timedelta(days=3)
+    conn.execute("UPDATE stocks SET listed_date=%s WHERE stock_id='2317'", (D,))
+    repo.upsert("daily_prices", [{"stock_id": "2330", "date": day, "high": 52}])
+    repo.upsert("market_series", [{"date": day, "series": "taiex", "value": 1000}])
+    calls = []
+
+    def daily(ex, market, key, d):
+        calls.append((key, d))
+        return [dict(stock_id=sid, date=day, high=51, open=50, close=49, low=48, volume=200, turnover=10000)
+                for sid in ("2330", "2317")] if len(calls) == 1 else []
+
+    monkeypatch.setattr("engine.sources.archive.daily_archive", daily)
+    warnings = []
+    for _ in range(2):
+        assert not any(repair_recent_reports(repo, None, ["2330", "2317"], D, warnings).values())
+    assert calls == [("prices", day)] * 2 and len(warnings) == 1
+    assert not repo.closes(["2330", "2317"], day, D)
+    assert repo.count_rows("chips", day) == 0
+
+
+def test_recent_report_interruption_leaves_gap_for_retry(conn, monkeypatch):
+    repo = Repository(conn)
+    _stocks(repo)
+    repo.upsert("market_series", [{"series": "taiex", "date": D - timedelta(days=n), "value": 1000}
+                                  for n in (3, 4, 5, 6)])
+    calls = []
+
+    def unavailable(ex, market, key, d):
+        calls.append(d)
+        raise SourceError("報表暫停服務")
+
+    monkeypatch.setattr("engine.sources.archive.daily_archive", unavailable)
+    warnings = []
+    assert not any(repair_recent_reports(repo, None, ["2330"], D, warnings).values())
+    assert calls == [D - timedelta(days=n) for n in (3, 4, 5)]
+    assert "保留缺口" in warnings[-1]
 
 
 def test_holdings_require_actual_date_and_valid_percentage():
