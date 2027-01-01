@@ -540,6 +540,7 @@ class ExchangeClient:
                 out.append({
                     "stock_id": code,
                     "period": str(pick(r, "資料年月") or ""),
+                    "issued": parse_tw_date(pick(r, "出表日期")),
                     "industry": pick(r, "產業別"),
                     "revenue": to_number(pick(r, "營業收入-當月營收")),
                     "month_yoy": to_number(pick(r, "營業收入-去年同月增減(%)")),

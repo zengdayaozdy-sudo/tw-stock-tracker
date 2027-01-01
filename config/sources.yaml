@@ -46,6 +46,8 @@ backfill_new:
 twse:
   verified: true   # 2026-11-08 probe 確認，2026-11-06 實際抓取全市場驗證
   endpoints:
+    foreign_holding: https://www.twse.com.tw/rwd/zh/fund/MI_QFIIS?date={date}&selectType=ALLBUT0999&response=json
+    etf_0050: https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY?date={date}&stockNo=0050&response=json
     daily_all: https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL
     # 網站版：當天收盤後即更新（OpenAPI 版約晚一個交易日），2026-11-09 probe 確認；查無資料時改用 OpenAPI
     daily_all_site: https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date={date}&type=ALLBUT0999&response=json
@@ -80,6 +82,7 @@ twse:
 tpex:
   verified: true   # 2026-11-08 probe 確認
   endpoints:
+    foreign_holding: https://www.tpex.org.tw/openapi/v1/tpex_3insti_qfii
     daily_all: https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes
     valuation_all: https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis
     margin_all: https://www.tpex.org.tw/openapi/v1/tpex_mainboard_margin_balance
@@ -96,6 +99,10 @@ tpex:
     ex_dividend: https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost
     shareholder_meetings: https://www.tpex.org.tw/openapi/v1/t187ap41_O
     month_revenue_all: https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O  # 上櫃公司每月營收彙總（2026-11-12 實測 897 家）
+
+taifex:
+  endpoints:
+    open_interest: https://openapi.taifex.com.tw/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate
 
 tdcc:
   verified: true   # 2026-11-09 實測：CSV，約 7 萬列，只有最新一週

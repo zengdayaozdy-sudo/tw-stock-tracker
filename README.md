@@ -203,3 +203,7 @@ python -m engine.cli monitor --once  # 先手動檢查一次確認設定正確
 3. 消息面判讀目前用關鍵字（排程預設 `AI_PROVIDER=rules`）；要改用 Claude，在 GitHub Variables 設 `AI_PROVIDER=claude` 並加 `ANTHROPIC_API_KEY` Secret（見 docs/open-questions.md #13）
 4. 第 6 階段（LINE）前，擁有者需在 GitHub Secrets 加上 `LINE_CHANNEL_ACCESS_TOKEN`、`LINE_OWNER_USER_ID`
 5. 第 9 階段（網站）前，在 Vercel 匯入本 repo，Root Directory 設為 `web`，並設定 `DATABASE_URL`、`SITE_PASSWORD`、`SESSION_SECRET`
+
+### 每週回測與免費台股資料
+
+每週維護成功後，自動比較參數、向前驗證並測試較高滑價。可執行 `python -m engine.backtest.weekly` 在本機產生相同格式的報告。正式參數維持人工決定。每日月營收、外資持股、0050 與外資台指期淨未平倉新增官方資料來源。詳見[排程、判讀方式與 FinMind 依賴範圍](docs/weekly-research.md)。

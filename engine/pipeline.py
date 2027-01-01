@@ -15,6 +15,8 @@ from engine.config import Settings
 from engine.quality import QualityReport, check_chips, check_price_jumps, check_prices
 from engine.repository import Repository
 from engine.sources import finmind as fm
+from engine.sources import official
+from engine.sources.common import SourceError
 from engine.sources.exchanges import ExchangeClient
 from engine.sources.finmind import FinMindClient
 
@@ -133,10 +135,19 @@ def fetch_daily(
     except Exception as e:  # 公告格式異動不影響主流程
         result.quality.warnings.append(f"處置／注意／全額交割股抓取失敗：{e}")
 
-    # 4. FinMind：自選股財報與月營收（只在可能有新資料時抓）
+    # 4. 月營收、外資持股優先取交易所彙總，缺漏和長期歷史再逐檔補。
     before = finmind.quota.calls_this_hour
-    result.counts["financials"] = refresh_financials(repo, finmind, ids, trade_date)
-    result.counts["shareholding"] = refresh_shareholding(repo, finmind, ids, trade_date)
+    result.counts["financials"] = refresh_financials(repo, finmind, ids, trade_date, exchange)
+    covered = set()
+    for market in ("twse", "tpex"):
+        try:
+            rows = [r for r in official.foreign_holdings(exchange, market, trade_date) if r["stock_id"] in ids]
+        except (SourceError, ValueError, KeyError, AttributeError, TypeError) as e:
+            result.quality.warnings.append(f"{market} 外資持股抓取失敗：{e}")
+            continue
+        covered.update(r["stock_id"] for r in rows)
+        result.counts[f"foreign_holding_{market}"] = repo.upsert_chips(rows)
+    result.counts["shareholding"] = len(covered) + refresh_shareholding(repo, finmind, ids, trade_date, covered)
     result.counts["sbl_history"] = refresh_sbl_history(repo, finmind, ids, trade_date)
     result.finmind_calls = finmind.quota.calls_this_hour - before
 
@@ -187,12 +198,23 @@ def expected_quarter_period(today: date) -> str:
     return latest
 
 
-def refresh_financials(repo: Repository, finmind: FinMindClient, ids: list[str], today: date) -> int:
+def refresh_financials(repo: Repository, finmind: FinMindClient, ids: list[str], today: date,
+                       exchange: ExchangeClient | None = None) -> int:
     count = 0
     want_month = expected_revenue_period(today)
     want_quarter = expected_quarter_period(today)
+    prev_month = expected_revenue_period(today.replace(day=1) - timedelta(days=1))
+    latest = {sid: repo.latest_period(sid, "month") or "" for sid in ids}
+    bulk = {}
+    if exchange and prev_month in latest.values():
+        try:
+            bulk = official.monthly_revenue(exchange, today, want_month)
+        except (SourceError, ValueError, KeyError, AttributeError, TypeError) as e:
+            log.warning("官方月營收無法讀取，改用逐檔回補：%s", e)
     for sid in ids:
-        if (repo.latest_period(sid, "month") or "") < want_month:
+        if latest[sid] == prev_month and sid in bulk:
+            count += repo.upsert("financials", [bulk[sid]])
+        elif latest[sid] < want_month:
             rows = finmind.fetch("month_revenue", sid, today - timedelta(days=120))
             count += repo.upsert("financials", fm.parse_month_revenue(rows))
         if (repo.latest_period(sid, "quarter") or "") < want_quarter:
@@ -224,22 +246,34 @@ SHAREHOLDING_MIN_DAYS = 30     # 外資持股變化需要至少 20 個交易日�
 SHAREHOLDING_HISTORY_DAYS = 400
 
 
-def refresh_shareholding(repo: Repository, finmind: FinMindClient, ids: list[str], today: date) -> int:
+def refresh_shareholding(repo: Repository, finmind: FinMindClient, ids: list[str], today: date,
+                         covered: set[str] | None = None) -> int:
     """外資持股比例：歷史不足的股票一次補一年（任何一天都會補），其餘每週一補最近 10 天。
 
     原本只在週一抓最近 10 天，新加入的股票要一個多月才有足夠歷史，外資持股變化指標一直以中性分計。
     """
     have = repo.holding_history_days(ids)
+    # 週一檢查近期是否漏抓（例如櫃買較晚更新），只有完整覆蓋的股票可跳過逐檔回補。
+    complete = set()
+    if covered and today.weekday() == 0:
+        with repo.conn.cursor() as cur:
+            cur.execute(
+                "SELECT p.stock_id FROM daily_prices p LEFT JOIN chips c USING (stock_id, date) "
+                "WHERE p.stock_id = ANY(%s) AND p.date BETWEEN %s AND %s AND p.close IS NOT NULL "
+                "GROUP BY p.stock_id HAVING bool_and(c.foreign_holding_pct IS NOT NULL)",
+                (sorted(covered), today - timedelta(days=10), today))
+            complete = {sid for sid, in cur.fetchall()}
     count = 0
     for sid in ids:
         if have.get(sid, 0) < SHAREHOLDING_MIN_DAYS:
             start = today - timedelta(days=SHAREHOLDING_HISTORY_DAYS)
-        elif today.weekday() == 0:
+        elif today.weekday() == 0 and sid not in complete:
             start = today - timedelta(days=10)
         else:
             continue
-        rows = finmind.fetch("shareholding", sid, start)
-        count += repo.upsert_chips(fm.parse_shareholding(rows))
+        rows = finmind.fetch("shareholding", sid, start, today)
+        count += repo.upsert_chips(r for r in fm.parse_shareholding(rows)
+                                   if r["date"] <= today and not (covered and sid in covered and r["date"] == today))
     return count
 
 

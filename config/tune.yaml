@@ -62,3 +62,14 @@ rescoring:
       scoring.indicators.chips.trust_net: 0.17
       scoring.indicators.chips.margin: 0.10
       scoring.indicators.chips.securities_lending: 0.10
+
+# 每週交叉測試。只能調高入選門檻，其他欄位只影響交易模擬，可沿用逐日計畫。
+weekly:
+  folds: 2                    # 前半段起算，逐段向前驗證後半段
+  stress_slippage: 0.003      # 每次成交提高滑價到 0.3%
+  grid:
+    scoring.selection.min_total: [60, 65, 70]
+    risk.exit.min_score: [40, 45, 50]
+    risk.position.max_position_pct: [0.10, 0.12]
+    risk.take_profit.trailing_percent: [0.08, 0.10, 0.15]
+    risk.exit.breakeven_at: [0.08, null]

@@ -109,14 +109,14 @@ def tsmc_adr_premium(adr: pd.Series, usd_twd: pd.Series, tw2330: pd.Series, as_o
     tw = _upto(tw2330, as_of)
     if adr.empty or fx.empty or tw.empty:
         return _missing("ADR、匯率或台積電收盤資料缺漏")
-    premiums = {}
-    for d, close in tw.items():
-        a = adr[adr.index < d]
-        f = fx[fx.index <= d]
-        if a.empty or f.empty:
-            continue
-        premiums[d] = float(a.iloc[-1]) * float(f.iloc[-1]) / cfg["adr_ratio"] / float(close) - 1
-    p = pd.Series(premiums, dtype=float).sort_index()
+    # 只計算需要的尾端。台股 D 日收盤時只能用 D 以前的 ADR，匯率可用到 D。
+    tw = tw.iloc[-cfg["avg_days"] - 1:]
+    ai = adr.index.searchsorted(tw.index, side="left") - 1
+    fi = fx.index.searchsorted(tw.index, side="right") - 1
+    valid = (ai >= 0) & (fi >= 0)
+    a = adr.to_numpy(dtype=float)[ai[valid]]
+    f = fx.to_numpy(dtype=float)[fi[valid]]
+    p = pd.Series(a * f / cfg["adr_ratio"] / tw.to_numpy(dtype=float)[valid] - 1, index=tw.index[valid])
     if p.empty or p.index[-1] != tw.index[-1]:
         return _missing("當日溢價無法計算")
     now = float(p.iloc[-1])

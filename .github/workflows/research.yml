@@ -1,0 +1,44 @@
+name: 每週回測與向前驗證
+
+on:
+  workflow_run:
+    workflows: ["每週維護"]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-research
+  cancel-in-progress: false
+
+jobs:
+  research:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[backtest]"
+      - name: 唯讀回測（不改正式參數）
+        env:
+          TZ: Asia/Taipei
+          PLAN: ${{ vars.PLAN || 'free' }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: python -m engine.backtest.weekly
+      - uses: actions/upload-artifact@v7
+        with:
+          name: weekly-research
+          path: |
+            reports/weekly.md
+            reports/weekly.json
+          if-no-files-found: error
+          retention-days: 30

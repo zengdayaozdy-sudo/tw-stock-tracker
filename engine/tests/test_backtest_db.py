@@ -55,3 +55,21 @@ def test_holdout_only_once(repo):
     with pytest.raises(BacktestError, match="只能驗證一次"):
         run_backtest(_settings(), repo, "holdout", end=AS_OF)
     assert run_backtest(_settings(), repo, "holdout", end=AS_OF, force=True, save=False)["metrics"]
+
+
+def test_weekly_read_only_uses_only_tuning_interval(repo, monkeypatch, tmp_path):
+    import json
+
+    from engine.backtest import weekly
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(weekly, "load_settings", _settings)
+    cfg = weekly.load_tune_config()
+    cfg["weekly"]["grid"] = {"scoring.selection.min_total": [60, 65]}
+    monkeypatch.setattr(weekly, "load_tune_config", lambda: cfg)
+    weekly.main()
+    result = json.loads((tmp_path / "reports/weekly.json").read_text())
+    assert len(result["trials"]) == 2 and len(result["folds"]) == 2
+    assert result["trials"][0]["metrics"]["end"] < "2026-08-07"
+    assert "review" not in result
+    assert repo.conn.execute("SELECT count(*) FROM backtest_runs").fetchone()[0] == 0

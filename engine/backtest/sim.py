@@ -47,12 +47,18 @@ class TwStockCommission(bt.CommInfoBase):
 def build_feed(prices: pd.DataFrame, calendar: pd.DatetimeIndex) -> bt.feeds.PandasData:
     """對齊共同交易日曆；停牌或尚未上市的日子以前一日收盤補齊、成交量 0（訊號計畫不會在這些日子產生）。"""
     p = prices[["open", "high", "low", "close", "volume"]].astype(float).reindex(calendar)
-    close = p["close"].ffill().bfill()
+    p.loc[p["close"].isna(), "volume"] = 0
+    close = p["close"].ffill().fillna(0)
     for col in ("open", "high", "low"):
         p[col] = p[col].fillna(close)
     p["close"] = close
     p["volume"] = p["volume"].fillna(0)
     return bt.feeds.PandasData(dataname=p, openinterest=None)
+
+
+def _fill_on_trading_day(order, price, ago):
+    """補值只供計算持股市值。停牌日買單當日失效，賣單延到恢復交易。"""
+    return abs(order.executed.remsize) if order.data.volume[ago] > 0 else 0
 
 
 class PlanStrategy(bt.Strategy):
@@ -107,6 +113,8 @@ class PlanStrategy(bt.Strategy):
     def _check_exits(self, d: date, plan: DayPlan, bearish: bool, risk: dict) -> None:
         for sid, info in list(self.book.items()):
             data = self.by_id[sid]
+            if not data.volume[0] > 0:
+                continue
             pos = self.getposition(data)
             if pos.size <= 0 or info.get("exiting"):
                 continue
@@ -153,6 +161,10 @@ class PlanStrategy(bt.Strategy):
             value = pos.size * self.by_id[other].close[0]
             for g in self.p.groups_of.get(other, []):
                 total[g] = total.get(g, 0.0) + value
+        # 同一天已送出的限價買單也要預留額度，避免隔天同時成交突破族群上限。
+        for other, (order, candidate) in self.pending.items():
+            for g in self.p.groups_of.get(other, []):
+                total[g] = total.get(g, 0.0) + order.created.size * candidate.levels.entry_high
         return max((total.get(g, 0.0) for g in groups), default=0.0)
 
     def _enter(self, d: date, plan: DayPlan, risk: dict) -> None:
@@ -245,6 +257,7 @@ def simulate(plans: dict[date, DayPlan], prices: dict[str, pd.DataFrame], calend
     risk = settings.risk
     cerebro = bt.Cerebro(stdstats=False)
     cerebro.broker.setcash(float(bt_cfg["initial_capital"]))
+    cerebro.broker.set_filler(_fill_on_trading_day)
     costs = risk["costs"]
     cerebro.broker.addcommissioninfo(TwStockCommission(
         rate=costs["commission_rate"], discount=costs.get("commission_discount", 1.0),

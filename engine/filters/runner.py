@@ -20,6 +20,7 @@ from engine.repository import Repository
 from engine.scoring.loader import load_groups
 from engine.signals.regime import market_regime
 from engine.sources import finmind as fm
+from engine.sources.official import recent_points
 
 log = logging.getLogger(__name__)
 
@@ -222,7 +223,12 @@ def refresh_market_series(settings: Settings, repo: Repository, exchange, finmin
 
     for series, dataset, data_id, parse in FINMIND_SERIES:
         try:
-            rows = parse(finmind.fetch(dataset, data_id, start_for(series), as_of))
+            start = start_for(series)
+            rows = recent_points(repo, exchange, series, start, as_of)
+            if rows is None:
+                rows = parse(finmind.fetch(dataset, data_id, start, as_of))
+            else:
+                counts[f"{series}_official"] = len(rows)
             counts[series] = repo.upsert("market_series", [r for r in rows if r["date"] <= as_of])
         except Exception as e:
             errors.append(f"{series} 抓取失敗：{e}")
