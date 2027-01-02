@@ -9,7 +9,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from html import unescape
 
-from engine.sources.common import SourceError, to_int
+from engine.sources.common import SourceError, parse_tw_date, to_int
 from engine.sources.exchanges import _is_common_stock
 
 
@@ -22,7 +22,7 @@ def revenue_published_date(year: int, month: int) -> date:
 
 
 def quarter_published_date(period_end: date) -> date:
-    """沿用追蹤程式的保守可用日。歷史檔沒有逐筆原始揭露時間，可能包含重編。"""
+    """季報的預設可用日。若原檔的核閱或查核日更晚，由 quarter_row 延後。"""
     y = period_end.year
     return {3: date(y, 5, 15), 6: date(y, 8, 14), 9: date(y, 11, 14), 12: date(y + 1, 3, 31)}[period_end.month]
 
@@ -101,6 +101,7 @@ class Report:
     balance: dict[str, Decimal]
     quarter: dict[str, Decimal]
     ytd: dict[str, Decimal]
+    reviewed: date | None = None
 
 
 def _pick(facts, mapping) -> dict[str, Decimal]:
@@ -121,6 +122,7 @@ def parse_report(body: bytes, sid: str, year: int, q: int) -> Report:
     single = f"From{year}{3*q-2:02d}01To{end:%Y%m%d}"
     values = {ctx: {} for ctx in (instant, single, ytd)}
     info = {}
+    reviewed = None
     for kind, attrs, raw in _FACT.findall(decode_tw(body)):
         fields = dict(_ATTR.findall(attrs))
         name = fields.get("name", "")
@@ -129,6 +131,12 @@ def parse_report(body: bytes, sid: str, year: int, q: int) -> Report:
         tag = name if name in _TAGS else name.split(":")[-1]
         # 部分申報以 HTML 存檔，屬性名已轉為小寫。科目、期間及單位的值仍須精確符合。
         ctx = fields.get("contextRef", fields.get("contextref"))
+        # 會計師核閱或查核日是可用日下限。日期與其專屬期間須相符，排除比較期。
+        if name == "tifrs-ar:ReviewAuditDate" and kind.lower() == "nonnumeric":
+            day = parse_tw_date(raw)
+            if day and day > end and ctx == f"AsOf{day:%Y%m%d}" and (reviewed is None or day > reviewed):
+                reviewed = day
+            continue
         if ctx not in values:
             continue
         if tag in _ID and ctx == ytd and kind.lower() == "nonnumeric":
@@ -157,22 +165,26 @@ def parse_report(body: bytes, sid: str, year: int, q: int) -> Report:
         raise SourceError(f"{sid} {year}Q{q} 資產負債表不完整")
     if abs(balance["TotalAssets"] - balance["Liabilities"] - balance["Equity"]) > 1000:
         raise SourceError(f"{sid} {year}Q{q} 資產與負債加權益不符")
-    return Report(sid, end, balance, _pick(values[single], FLOWS), _pick(values[ytd], FLOWS))
+    return Report(sid, end, balance, _pick(values[single], FLOWS), _pick(values[ytd], FLOWS), reviewed)
 
 
 def quarter_row(report: Report, previous: Report | None = None) -> dict:
     year, q = report.end.year, report.end.month // 3
     flow = report.quarter.copy()
+    available = max(quarter_published_date(report.end), report.reviewed or report.end)
     if previous is not None:
         if (previous.stock_id, previous.end.year, previous.end.month) != (report.stock_id, year, report.end.month - 3):
             raise SourceError("累計財報缺少同公司同年上一季")
-        for key in report.ytd.keys() & previous.ytd.keys():
-            flow.setdefault(key, report.ytd[key] - previous.ytd[key])
+        derived = (report.ytd.keys() & previous.ytd.keys()) - flow.keys()
+        if derived and previous.reviewed:
+            available = max(available, previous.reviewed)
+        for key in derived:
+            flow[key] = report.ytd[key] - previous.ytd[key]
     if "IncomeAfterTaxes" not in flow or "EPS" not in flow:
         raise SourceError(f"{report.stock_id} {year}Q{q} 缺少單季稅後損益或每股盈餘")
     metrics = {k: float(v) if k == "EPS" else int(v) for k, v in (report.balance | flow).items()}
     return {"stock_id": report.stock_id, "period_type": "quarter", "period": f"{year}Q{q}",
-            "published_date": quarter_published_date(report.end), "metrics": metrics}
+            "published_date": available, "metrics": metrics}
 
 
 def fetch_quarter(exchange, sid: str, period: str, cache: dict | None = None, *, cache_only: bool = False) -> dict:

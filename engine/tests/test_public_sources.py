@@ -79,6 +79,41 @@ def test_bank_pretax_separate_namespaces_do_not_hide_same_fact_conflicts():
         parse_report(xbrl() + a + b + fact("ifrs-full", 123), "2330", 2025, 3)
 
 
+def review_tag(value, context):
+    return (f'<ix:nonNumeric name="tifrs-ar:ReviewAuditDate" contextRef="{context}" '
+            f'xml:lang="zh" escape="true">{value}</ix:nonNumeric>').encode()
+
+
+def test_late_review_delays_use_of_quarter_even_for_saved_html():
+    facts = (review_tag("2025-11-26", "AsOf20251126") + review_tag("2025-11-12", "AsOf20251112")
+             + review_tag("2025-11-26", "AsOf20251126"))
+    for body in (facts, facts.replace(b"contextRef", b"contextref").replace(b"nonNumeric", b"nonnumeric")):
+        report = parse_report(xbrl() + body, "2330", 2025, 3)
+        row = quarter_row(report)
+        assert row["published_date"] == date(2025, 11, 26)
+        assert row["metrics"] == quarter_row(parse_report(xbrl(), "2330", 2025, 3))["metrics"]
+
+
+@pytest.mark.parametrize("tag", [
+    review_tag("2025-11-13", "AsOf20251113"),
+    review_tag("2024-11-27", "AsOf20241127"),
+    review_tag("2025-11-31", "AsOf20251131"),
+    review_tag("2025-11-28", "AsOf20251127"),
+    review_tag("2025-11-28", "AsOf20251128_member"),
+    review_tag("2025-11-28", "AsOf20251128").replace(b"tifrs-ar:", b"other:"),
+])
+def test_early_or_unverified_review_does_not_change_availability(tag):
+    assert quarter_row(parse_report(xbrl() + tag, "2330", 2025, 3))["published_date"] == date(2025, 11, 14)
+
+
+def test_annual_difference_also_waits_for_revised_third_quarter():
+    prev = parse_report(xbrl() + review_tag("2026-05-27", "AsOf20260527"), "2330", 2025, 3)
+    annual = parse_report(xbrl(4, eps="66.26"), "2330", 2025, 4)
+    row = quarter_row(annual, prev)
+    assert row["metrics"]["EPS"] == 19.51
+    assert row["published_date"] == date(2026, 5, 27)
+
+
 def test_year_end_subtracts_flows_only():
     prev = parse_report(xbrl(3), "2330", 2025, 3)
     annual = parse_report(xbrl(4, eps="66.26", rev="3,809,054,272"), "2330", 2025, 4)
