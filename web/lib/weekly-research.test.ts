@@ -14,6 +14,22 @@ const input = {
 };
 
 describe("每週回測摘要", () => {
+  it("相容舊摘要，固定對照組必須沿用原始基準且不能把缺少的一年期當作零回撤", () => {
+    expect(weeklyReport(input)?.reference).toBeUndefined();
+    const row = { ...stats, baseline: true, limit: 0.12, periods: 36, breaches: 0, rolling_worst: -0.08,
+      worst_drawdown: -0.14, delayed_drawdown: -0.16, delayed_trades: 62 };
+    const second = { ...row, baseline: false, limit: 0.05 };
+    const reference = { delay_days: 14, entry_score: 70, exit_score: 50, trailing_percent: 0.08, breakeven_at: null,
+      slips: [0.001, 0.002, 0.003, 0.005], rows: [row, second] };
+    expect(weeklyReport({ ...input, reference })?.reference?.rows).toEqual([row, second]);
+    expect(weeklyReport({ ...input, reference: { ...reference, rows: reference.rows.map((r) => (
+      { ...r, periods: 0, rolling_worst: null }
+    )) } })?.reference?.rows[1].rolling_worst).toBeNull();
+    for (const rows of [[row], [second, row], [{ ...row, cagr: 0.15 }, second],
+      [row, { ...second, breaches: 37 }], [row, { ...second, periods: 0 }]]) {
+      expect(weeklyReport({ ...input, reference: { ...reference, rows } })).toBeNull();
+    }
+  });
   it("保留零值與缺值，另外判斷一年期的回撤是否超標", () => {
     const report = weeklyReport(input)!;
     expect(report.folds[0].winner).toBe(0);

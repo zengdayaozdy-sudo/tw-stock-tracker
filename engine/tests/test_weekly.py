@@ -197,6 +197,67 @@ def test_deep_stress_checks_every_eligible_candidate_before_ranking(monkeypatch)
         weekly.deep_stress(ctx, {}, S, summary, [])
 
 
+def test_delayed_publications_do_not_change_inputs_or_read_future_days(monkeypatch):
+    from types import SimpleNamespace
+
+    from engine.backtest import weekly
+    from engine.tests.test_scoring import frames
+
+    stock = frames("1111", 0.01)
+    orig = stock.financials.copy()
+    stock.financials = orig.tail(1).copy()
+    before = stock.financials.iloc[0].published_date
+    ctx = SimpleNamespace(calendar=pd.date_range(before, periods=15), frames={"1111": stock},
+                          groups={}, shares={}, series={})
+
+    class Planner:
+        def __init__(self, settings, frames, groups, series, shares):
+            self.fin = frames["1111"].financials
+
+        def day(self, day):
+            return (self.fin.published_date <= day).sum()
+
+    monkeypatch.setattr(weekly, "Planner", Planner)
+    plans = weekly.delayed_plans(ctx, S, 14)
+    assert list(plans.values()) == [0] * 14 + [1]
+    assert stock.financials.iloc[0].published_date == before
+
+
+def test_reference_tests_do_not_rank_and_run_delay_only_at_worst_slippage(monkeypatch):
+    from types import SimpleNamespace
+
+    from engine.backtest import weekly
+
+    cal = pd.bdate_range("2023-01-03", "2024-03-29")
+    ctx = SimpleNamespace(calendar=cal, stop=date(2024, 3, 31))
+    cfg = weekly.load_tune_config()["weekly"]
+    summary = dict(objective=OBJ, slippage=0.001, stress_slippage=0.003, position_limit=0.12)
+    delayed = []
+
+    def replay(ctx, plans, settings, changes, calendar=None, stress=None):
+        draw = -0.15
+        if plans == "late":
+            assert calendar is None and stress == 0.005
+            delayed.append(changes)
+            draw = -0.16
+        elif calendar is not None and calendar[0].month == 4 and stress == 0.002:
+            draw = -0.17
+        return dict(start="2023-01-03", end="2024-03-29", total_return=0.1, cagr=0.09,
+                    max_drawdown=draw, trades=60, win_rate=0.5), {}
+
+    monkeypatch.setattr(weekly, "delayed_plans", lambda ctx, settings, days: "late" if days == 14 else None)
+    monkeypatch.setattr(weekly, "replay", replay)
+    checks = weekly.reference_tests(ctx, {}, S, summary, cfg)
+    assert "best" not in checks and "best" not in summary
+    assert [row["limit"] for row in checks["rows"]] == [0.12, 0.06, 0.05]
+    assert delayed[0] == {} and [r[MIN_SCORE] for r in delayed[1:]] == [70, 70]
+    assert all(r["periods"] == 8 and r["breaches"] == 1 and r["rolling_worst"] == -0.17 for r in checks["rows"])
+    assert all(r["delayed_drawdown"] == -0.16 and r["worst_drawdown"] == -0.15 for r in checks["rows"])
+    cfg["reference"]["entry_score"] = 50
+    with pytest.raises(BacktestError, match="門檻"):
+        weekly.reference_tests(ctx, {}, S, summary, cfg)
+
+
 @pytest.mark.parametrize("winner", [None, 0, 2])
 def test_weekly_summary_keeps_only_aggregates(winner):
     import json

@@ -82,7 +82,9 @@ FLOWS = {
     "GrossProfit": ("GrossProfitLossFromOperations", "GrossProfit"),
     "OperatingIncome": ("ProfitLossFromOperatingActivities",),
     "IncomeAfterTaxes": ("ProfitLoss",),
-    "PreTaxIncome": ("ProfitLossBeforeTax",),
+    # 銀行業主表同時列 61001（繼續營業單位）與 64001（本期），標籤尾端相同。
+    # 優先採用與 IncomeTaxExpenseContinuingOperations 對應的 61001。
+    "PreTaxIncome": ("ProfitLossBeforeTax", "tifrs-bsci-basi:ProfitLossBeforeTax"),
     "OperatingExpenses": ("OperatingExpenses",),
     "TAX": ("IncomeTaxExpenseContinuingOperations",),
 }
@@ -125,7 +127,8 @@ def parse_report(body: bytes, sid: str, year: int, q: int) -> Report:
         if name.startswith("tifrs-SCF:"):
             continue  # 現金流量表起點可能與損益表稅前損益不同
         tag = name if name in _TAGS else name.split(":")[-1]
-        ctx = fields.get("contextRef")
+        # 部分申報以 HTML 存檔，屬性名已轉為小寫。科目、期間及單位的值仍須精確符合。
+        ctx = fields.get("contextRef", fields.get("contextref"))
         if ctx not in values:
             continue
         if tag in _ID and ctx == ytd and kind.lower() == "nonnumeric":
@@ -134,7 +137,7 @@ def parse_report(body: bytes, sid: str, year: int, q: int) -> Report:
         if tag not in _TAGS or kind.lower() != "nonfraction":
             continue
         expected = "EarningsPerShare" if tag == "BasicEarningsLossPerShare" else "TWD"
-        if fields.get("unitRef") != expected or fields.get("scale", "0") not in {"0", "3", "6"}:
+        if fields.get("unitRef", fields.get("unitref")) != expected or fields.get("scale", "0") not in {"0", "3", "6"}:
             continue
         try:
             value = Decimal(unescape(raw).strip().replace(",", "")) * 10 ** int(fields.get("scale", 0))
@@ -185,7 +188,7 @@ def fetch_quarter(exchange, sid: str, period: str, cache: dict | None = None, *,
             body = exchange.http.get_bytes(exchange.settings.sources["mops"]["quarter"],
                                            {"step": 1, "CO_ID": sid, "SYEAR": y,
                                             "SSEASON": quarter, "REPORT_ID": report_type})
-            if b"ix:nonFraction" not in body:
+            if not re.search(rb"<ix:nonFraction\b", body, re.I):
                 empty = ("查無", "無資料", "無符合", "未查得", "檔案不存在")
                 if any(s in decode_tw(body) for s in empty):
                     return None

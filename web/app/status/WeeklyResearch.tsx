@@ -33,6 +33,64 @@ function Rule({ report, rule }: { report: WeeklyReport; rule: WeeklyReport["base
   );
 }
 
+function Reference({ report }: { report: WeeklyReport }) {
+  const ref = report.reference;
+  if (!ref) return null;
+  const high = ref.slips[ref.slips.length - 1];
+  const risk = (v: number) => v < report.max_drawdown
+    ? <span className={`tag warn ${styles.breach}`} title="超過回撤門檻">{pct(v, 2)}</span> : pct(v, 2);
+  return (
+    <details className={styles.details}>
+      <summary>單檔上限與公告延遲測試</summary>
+      <p className={styles.note}>
+        現行組保持原設定。對照組用 {ref.entry_score} 分入選、{ref.exit_score} 分出場，移動停利回落 {pct(ref.trailing_percent, 0, false)}，
+        {ref.breakeven_at == null ? "停用保本停損" : `保本門檻 ${pct(ref.breakeven_at, 0, false)}`}。只做風險比較，不參與排名。
+      </p>
+      <div className="table-wrap">
+        <table aria-label="單檔上限與公告延遲測試">
+          <thead><tr><th>單檔上限</th><th className="n">年化</th><th className="n">一般回撤</th><th className="n">延遲回撤</th></tr></thead>
+          <tbody>
+            {ref.rows.map((row) => (
+              <tr key={`${row.baseline}-${row.limit}`}>
+                <td>{row.baseline ? "現行" : "對照"} {pct(row.limit, 0, false)}</td>
+                <td className="n">{pct(row.cagr, 2)}</td>
+                <td className="n">{risk(row.max_drawdown)}</td>
+                <td className="n">{risk(row.delayed_drawdown)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className={styles.note}>
+        年化及一般回撤按每筆滑價 {pct(report.slippage, 2, false)} 計算。
+        延遲回撤將月營收和季報延後 {ref.delay_days} 天，滑價提高到 {pct(high, 2, false)}。
+        標色代表回撤超過 {pct(-report.max_drawdown, 1, false)}。
+      </p>
+      {ref.rows[0].periods > 0 && (
+        <>
+          <div className="table-wrap">
+            <table aria-label="固定規則按季起算的一年期風險">
+              <thead><tr><th>單檔上限</th><th className="n">最深回撤</th><th className="n">超標次數</th></tr></thead>
+              <tbody>
+                {ref.rows.map((row) => (
+                  <tr key={`${row.baseline}-${row.limit}`}>
+                    <td>{row.baseline ? "現行" : "對照"} {pct(row.limit, 0, false)}</td>
+                    <td className="n">{row.rolling_worst == null ? "—" : risk(row.rolling_worst)}</td>
+                    <td className="n">{row.breaches} / {row.periods}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className={styles.note}>
+            依原公告日期，每季起算一年。{ref.rows[0].periods / ref.slips.length} 個重疊區段各測 {ref.slips.length} 種滑價，次數不代表未來發生機率。
+          </p>
+        </>
+      )}
+    </details>
+  );
+}
+
 function Validation({ report }: { report: WeeklyReport }) {
   return (
     <details className={styles.details}>
@@ -109,6 +167,7 @@ export function WeeklyResearch({ entry, today }: {
             {weeklyRules(report).map((rule) => <Rule key={rule.trial} report={report} rule={rule} />)}
           </div>
           <Validation report={report} />
+          <Reference report={report} />
         </div>
       )}
     </Panel>

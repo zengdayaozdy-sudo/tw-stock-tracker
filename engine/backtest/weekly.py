@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import product
 from pathlib import Path
 from statistics import median
@@ -198,6 +198,59 @@ def stability(ctx, plans, settings, summary, extra_slippage):
     return result
 
 
+def delayed_plans(ctx, settings, days):
+    """複製公告日期後另建訊號，保留尚未公布的報表供 Planner 按日篩選。"""
+    frames = {}
+    for sid, stock in ctx.frames.items():
+        fin = stock.financials
+        if not fin.empty:
+            fin = fin.copy()
+            fin["published_date"] = fin["published_date"] + timedelta(days=days)
+        frames[sid] = replace(stock, financials=fin)
+    planner = Planner(settings, frames, ctx.groups, ctx.series, ctx.shares)
+    return {d: planner.day(d) for d in ctx.calendar.date}
+
+
+def reference_tests(ctx, plans, settings, summary, weekly):
+    """僅在調參區間比較固定規則。延遲公告重建訊號後，用最大的滑價重播整段。"""
+    cfg = weekly["reference"]
+    delay = cfg["delay_days"]
+    limits = cfg["limits"]
+    slips = sorted({summary["slippage"], summary["stress_slippage"], *weekly.get("rolling_extra_slippage", [])})
+    if (not isinstance(delay, int) or delay <= 0 or not limits or len(limits) != len(set(limits))
+            or any(not 0 < v <= 1 for v in limits) or any(not 0 <= v < 1 for v in slips)):
+        raise BacktestError("固定對照組的延遲天數、單檔上限或滑價設定不符")
+    if cfg["entry_score"] < current_value(settings, MIN_SCORE):
+        raise BacktestError("固定對照組入選門檻低於訊號計畫，無法完整比較")
+    rules = [{}] + [{POSITION_LIMIT: limit, MIN_SCORE: cfg["entry_score"], "risk.exit.min_score": cfg["exit_score"],
+                     "risk.take_profit.trailing_percent": cfg["trailing_percent"],
+                     "risk.exit.breakeven_at": cfg["breakeven_at"]} for limit in limits]
+    delayed = delayed_plans(ctx, settings, delay)
+    threshold = summary["objective"]["max_drawdown"]
+    periods = list(quarterly_windows(ctx.calendar, ctx.stop))
+    rows = []
+    for changes in rules:
+        full = []
+        rolling = []
+        for slip in slips:
+            metrics, _ = replay(ctx, plans, settings, changes, stress=slip)
+            full.append({"slippage": slip, **{k: metrics[k] for k in ("cagr", "max_drawdown", "trades")}})
+            rolling.extend(annual_tests(ctx, plans, settings, changes, periods, slip))
+        stressed, _ = replay(ctx, delayed, settings, changes, stress=slips[-1])
+        ordinary = next(m for m in full if m["slippage"] == summary["slippage"])
+        rows.append({
+            "baseline": not changes, "limit": changes.get(POSITION_LIMIT, summary["position_limit"]),
+            "cagr": ordinary["cagr"], "trades": ordinary["trades"], "max_drawdown": ordinary["max_drawdown"],
+            "worst_drawdown": min(m["max_drawdown"] for m in full),
+            "delayed_drawdown": stressed["max_drawdown"], "delayed_trades": stressed["trades"],
+            "periods": len(rolling), "breaches": sum(m["max_drawdown"] < threshold for m in rolling),
+            "rolling_worst": min((m["max_drawdown"] for m in rolling), default=None),
+            "full": full, "windows": rolling,
+        })
+    return {**{k: cfg[k] for k in ("delay_days", "entry_score", "exit_score", "trailing_percent", "breakeven_at")},
+            "slips": slips, "rows": rows}
+
+
 def evaluate_search(ctx, plans, settings, cfg, rows):
     objective = cfg["objective"]
     weekly = cfg["weekly"]
@@ -308,6 +361,21 @@ def render(summary):
             for r in audit["results"]:
                 lines.append(f"| {r['trial']} | {pct(r['min_cagr'])} | {pct(r['worst_drawdown'])} | "
                              f"{r['breaches']}/{len(r['windows'])} | {'是' if r['eligible'] else '否'} |")
+    if "reference" in summary:
+        ref = summary["reference"]
+        lines += ["", "## 固定規則與公告延遲", "",
+                  f"入選 {ref['entry_score']} 分、出場 {ref['exit_score']} 分，移動停利回落 {ref['trailing_percent']:.0%}。"
+                  + ("停用保本停損。" if ref["breakeven_at"] is None else f"保本門檻 {ref['breakeven_at']:.0%}。"),
+                  f"現行組保持原設定。年化按 {summary['slippage']:.2%} 滑價。"
+                  f"月營收與季報延後 {ref['delay_days']} 天時採用 {max(ref['slips']):.2%} 滑價。"
+                  "一年期超標次數合併各檔滑價。固定對照不參與排名。", "",
+                  "| 規則 | 年化 | 一般回撤 | 各滑價最深回撤 | 一年期超標 | 延後公告回撤 |",
+                  "|---|---:|---:|---:|---:|---:|"]
+        for r in ref["rows"]:
+            label = ("現行 " if r["baseline"] else "對照 ") + f"{r['limit']:.0%}"
+            runs = f"{r['breaches']} / {r['periods']}" if r["periods"] else "—"
+            lines.append(f"| {label} | {pct(r['cagr'])} | {pct(r['max_drawdown'])} | {pct(r['worst_drawdown'])} "
+                         f"| {runs} | {pct(r['delayed_drawdown'])} |")
     if "review" in summary:
         lines += ["", "## 近一年歷史重播", "", "此期間與先前研究重疊，屬歷史對照，未用來計算排名。"
                   "各組均從現金開始。", "", *header]
@@ -355,7 +423,7 @@ def status_detail(summary):
             **{key: {k: row[key][k] for k in ("total_return", "max_drawdown")} for key in ("baseline", "selected")},
         }
 
-    return {
+    detail = {
         "version": 1, "start": reference["start"], "end": reference["end"],
         "trials": len(trials), "baseline": run(0), "candidate": run(best) if best is not None else None,
         "max_drawdown": summary["objective"]["max_drawdown"], "min_trades": summary["objective"]["min_trades"],
@@ -368,6 +436,15 @@ def status_detail(summary):
             for row in summary["stability"] if row["trial"] in (0, best)
         ],
     }
+    if "reference" in summary:
+        ref = summary["reference"]
+        detail["reference"] = {
+            **{k: ref[k] for k in ("delay_days", "entry_score", "exit_score", "trailing_percent", "breakeven_at", "slips")},
+            "rows": [{k: r[k] for k in ("baseline", "limit", "cagr", "trades", "max_drawdown", "worst_drawdown",
+                                          "delayed_drawdown", "delayed_trades", "periods", "breaches", "rolling_worst")}
+                     for r in ref["rows"]],
+        }
+    return detail
 
 
 def record_completed(conn, summary, started_at):
@@ -409,6 +486,9 @@ def main(*, all_stress=False, record=False):
     summary["stability"] = stability(ctx, plans, settings, summary, extra)
     if all_stress:
         summary["deep_stress"] = deep_stress(ctx, plans, settings, summary, extra)
+    if cfg["weekly"].get("reference"):
+        print("固定規則與公告延遲驗證", flush=True)
+        summary["reference"] = reference_tests(ctx, plans, settings, summary, cfg["weekly"])
     summary["fingerprint"] = fingerprint(settings, ctx)
     save(summary, Path("reports"))
     if record:

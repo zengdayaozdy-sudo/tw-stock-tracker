@@ -33,6 +33,7 @@
   .explanation, .note { padding-inline: 14px; }
 }
 @media (max-width: 350px) {
+  .research td .breach { padding-inline: 4px; }
   .research :is(th, td):first-child { padding-left: 8px; }
   .research :is(th, td):last-child { padding-right: 8px; }
 }

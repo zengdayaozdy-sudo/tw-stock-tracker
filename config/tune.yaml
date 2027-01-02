@@ -68,6 +68,14 @@ weekly:
   folds: 2                    # 前半段起算，逐段向前驗證後半段
   stress_slippage: 0.003      # 每次成交提高滑價到 0.3%
   rolling_extra_slippage: [0.002, 0.005]   # 分季重播另測兩種滑價，只用於比較，不影響排名
+  # 固定對照沿用正式交易限制，僅套用下列條件。延遲以日曆天計，不更改資料庫或參與排名。
+  reference:
+    limits: [0.06, 0.05]
+    delay_days: 14
+    entry_score: 70
+    exit_score: 50
+    trailing_percent: 0.08
+    breakeven_at: null
   grid:
     scoring.selection.min_total: [60, 65, 70]
     risk.exit.min_score: [40, 45, 50]

@@ -46,6 +46,30 @@ def test_q3_amount_and_sign_and_date():
     assert row["published_date"] == date(2025, 11, 14)
 
 
+def test_saved_html_has_lowercase_attribute_names_but_checks_identity_and_units():
+    raw = (xbrl().replace(b"contextRef", b"contextref").replace(b"unitRef", b"unitref")
+           .replace(b"ix:nonFraction", b"ix:nonfraction").replace(b"ix:nonNumeric", b"ix:nonnumeric"))
+    ex = exchange(lambda request: httpx.Response(200, content=raw))
+    assert fetch_quarter(ex, "2330", "2025Q3") == quarter_row(parse_report(xbrl(), "2330", 2025, 3))
+    with pytest.raises(SourceError, match="公司代號"):
+        parse_report(raw, "2331", 2025, 3)
+    with pytest.raises(SourceError, match="資產負債表"):
+        parse_report(raw.replace(b'unitref="TWD"', b'unitref="USD"'), "2330", 2025, 3)
+
+
+def test_bank_pretax_separate_namespaces_do_not_hide_same_fact_conflicts():
+    def fact(prefix, value):
+        return (f'<ix:nonFraction name="{prefix}:ProfitLossBeforeTax" contextRef="From20250701To20250930" '
+                f'unitRef="TWD" scale="3">{value}</ix:nonFraction>').encode()
+
+    a = fact("ifrs-full", 815861)
+    b = fact("tifrs-bsci-basi", 563857)
+    for facts in [a + b, b + a]:
+        assert parse_report(xbrl() + facts, "2330", 2025, 3).quarter["PreTaxIncome"] == 815861000
+    with pytest.raises(SourceError, match="科目衝突"):
+        parse_report(xbrl() + a + b + fact("ifrs-full", 123), "2330", 2025, 3)
+
+
 def test_year_end_subtracts_flows_only():
     prev = parse_report(xbrl(3), "2330", 2025, 3)
     annual = parse_report(xbrl(4, eps="66.26", rev="3,809,054,272"), "2330", 2025, 4)
