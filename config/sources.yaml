@@ -13,6 +13,7 @@ markets:
   fred: https://fred.stlouisfed.org/graph/fredgraph.csv
   # 免費的期交所歷史彙整，只補缺日，須核對與期交所或本地重疊的日期。
   tx_archive: https://raw.githubusercontent.com/optoptoptopt/taiwan-futures-daily/main/data/chips_daily.csv
+  tx_cycle: https://raw.githubusercontent.com/tw-daily-board/tw-stock-daily/main/data/cycle_hist.json
   bot_usd: https://rate.bot.com.tw/xrt/flcsv/0/{month}/USD
   yahoo_chart: https://query1.finance.yahoo.com/v8/finance/chart/{symbol}
 

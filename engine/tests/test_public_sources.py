@@ -10,7 +10,16 @@ from engine.config import load_settings
 from engine.sources.archive import daily_archive, parse_actions, parse_daily
 from engine.sources.common import HttpClient, SourceError
 from engine.sources.exchanges import ExchangeClient
-from engine.sources.markets import NY, missing_points, parse_bot, parse_nasdaq, parse_tx_archive, parse_yahoo, us_prices
+from engine.sources.markets import (
+    NY,
+    missing_points,
+    parse_bot,
+    parse_nasdaq,
+    parse_tx_archive,
+    parse_tx_cycle,
+    parse_yahoo,
+    us_prices,
+)
 from engine.sources.statements import fetch_quarter, parse_report, parse_revenue_archive, quarter_row
 
 DAY = date(2026, 12, 31)
@@ -186,6 +195,57 @@ def test_tx_archive_requires_overlap_and_matching_net():
     for ref in ({}, {DAY: 102910}):
         with pytest.raises(SourceError):
             parse_tx_archive(body, ref)
+    for extra in ("2026-12-31,-102910", "2026-12-30,3.2"):
+        with pytest.raises(SourceError):
+            parse_tx_archive(body + extra.encode(), {DAY: -102910})
+
+
+def test_tx_cycle_dates_and_columns_must_match_both_series():
+    prev = date(2026, 12, 30)
+    raw = b'{"2026-12-31":[-5,1,2,12345.67],"2026-12-30":[0,1,-1,12000]}'
+    index = {DAY: 12345.67, prev: 12000}
+    assert parse_tx_cycle(raw, {DAY: -5}, index) == {DAY: -5, prev: 0}
+    assert parse_tx_cycle(raw, {DAY: -5}, {DAY: 12345.67}) == {DAY: -5}
+    assert parse_tx_cycle(raw.replace(b"[0,", b"[null,"), {DAY: -5}, index) == {DAY: -5}
+    for invalid in (raw.replace(b"12000", b"12001"), raw.replace(b"12-30", b"12-31"),
+                    raw.replace(b"[0,", b"[false,"), raw.replace(b"[0,", b"[1.5,"),
+                    raw.replace(b"[0,", b"["), raw.replace(b"12-30", b"13-30"), b"<html>", b"[]"):
+        with pytest.raises(SourceError):
+            parse_tx_cycle(invalid, {DAY: -5}, index)
+    for known in ({DAY: 5}, {}, {date(2026, 12, 29): -5}):
+        with pytest.raises(SourceError):
+            parse_tx_cycle(raw, known, index)
+
+
+@pytest.mark.parametrize("csv_ok", [True, False])
+def test_tx_cycle_only_fills_unresolved_days_after_official_and_csv(csv_ok):
+    first = date(2026, 12, 29)
+    prev = date(2026, 12, 30)
+    idx = [(first, 11600), (prev, 12000), (DAY, 12345.67)]
+    repo = SimpleNamespace(series=lambda name, *a: idx if name == "taiex" else [])
+    calls = []
+
+    def handler(req):
+        calls.append(req.url.path.split("/")[-1])
+        if req.url.host == "openapi.taifex.com.tw":
+            return httpx.Response(200, json=[{
+                "Date": "20261231", "ContractCode": "臺股期貨", "Item": "外資及陸資",
+                "OpenInterest(Long)": "10", "OpenInterest(Short)": "15", "OpenInterest(Net)": "-5",
+            }])
+        if req.url.path.endswith(".csv"):
+            csv_text = "日期,外資台指期淨未平倉\n2026-12-31,-5\n2026-12-30,0\n"
+            return httpx.Response(200, content=csv_text.encode()) if csv_ok else httpx.Response(503)
+        assert req.url.path.endswith("cycle_hist.json")
+        return httpx.Response(200, json={
+            "2026-12-31": [-5, 1, 2, 12345.67], "2026-12-30": [0, 2, 3, 12000],
+            "2026-12-29": [-35, 1, 2, 11600], "2026-12-27": [-100, 1, 2, 11400],
+        })
+
+    warnings = []
+    got = missing_points(repo, exchange(handler), "foreign_tx_oi", first, DAY, warnings)
+    assert [(r["date"], r["value"]) for r in got] == [(first, -35), (prev, 0), (DAY, -5)]
+    assert len(calls) == 3 and calls[1:] == ["chips_daily.csv", "cycle_hist.json"]
+    assert len(warnings) == (0 if csv_ok else 1)
 
 
 def test_usd_market_data_uses_nasdaq_close():

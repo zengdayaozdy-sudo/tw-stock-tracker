@@ -52,7 +52,7 @@ python -m engine.backtest.weekly
 | 月營收 | [上市彙總](https://data.gov.tw/dataset/18420)、[上櫃彙總](https://data.gov.tw/dataset/56510) 與[公開資訊觀測站](https://mops.twse.com.tw/) | 當期彙總優先使用交易所，備援為同表號的官方 CSV。採出表日和次月 10 日較晚者。歷史按市場及年月讀取國內外公司分表，金額從仟元轉為元。 |
 | 季報 | [公開資訊觀測站 iXBRL](https://academy.twse.com.tw/page/library/tips/6.html) 及[案例文件整批下載](https://mops.twse.com.tw/mops/#/web/t203sb02) | 逐公司核對年、季、科目、期間及單位。先查合併，無申報才查個別。第四季損益以全年減前三季累計，EPS 也採差額估算，股本變動或四捨五入可能造成差異。資產負債表直接取期末值。 |
 | 公司行動、0050 | [上市每日行情](https://www.twse.com.tw/zh/trading/historical/stock-day.html)、[ETF 分割](https://www.twse.com.tw/zh/announcement/split/twtcau.html)及[櫃買除權息](https://www.tpex.org.tw/zh-tw/announce/market/ex/cal.html) | 依當日公告的前收盤與參考價還原除權息、分割和減資。0050 收盤按月查詢，[2025 年 6 月分割停牌期](https://www.twse.com.tw/staticFiles/news/news/tsecnews/8a8216d696b406fc0196ce27c2e90063.pdf)保留空白並略過缺漏警告。 |
-| 外資台指期淨未平倉 | [期交所 OpenAPI](https://openapi.taifex.com.tw/) | 僅取臺股期貨的外資及陸資，核對多方減空方。漏抓時使用[公開歷史彙整](https://github.com/optoptoptopt/taiwan-futures-daily)，至少要有一天和已知資料重疊，重疊值須全部一致。 |
+| 外資台指期淨未平倉 | [期交所 OpenAPI](https://openapi.taifex.com.tw/) | 僅取臺股期貨的外資及陸資，核對多方減空方。缺漏依序查[每日籌碼 CSV](https://github.com/optoptoptopt/taiwan-futures-daily)與[結算週期逐日 JSON](https://github.com/tw-daily-board/tw-stock-daily/blob/main/data/cycle_hist.json)。兩份民間彙整都須與已知口數至少重疊一天，所有重疊值一致。JSON 另核對每個交易日的加權指數。 |
 | 美元兌台幣 | [臺灣銀行歷史牌告](https://rate.bot.com.tw/xrt/history) | 取美元即期買賣中價。任一側缺值就略過。 |
 | 費半與台積電 ADR | [Nasdaq SOX](https://www.nasdaq.com/market-activity/index/sox/historical)、[Nasdaq TSM](https://www.nasdaq.com/market-activity/stocks/tsm/historical) | [Yahoo Finance](https://finance.yahoo.com/quote/TSM/history/) 為備援，費半另有 [FRED](https://fred.stlouisfed.org/series/NASDAQSOX)。按紐約交易日記錄原始收盤價，台股燈號只使用當日以前的美股資料。 |
 | 集保大戶持股 | [臺灣集中保管結算所股權分散表](https://data.gov.tw/dataset/11452) 及 [wirelessr 的公開歸檔](https://github.com/wirelessr/tdcc-opendata-archive) | 原始資料依政府資料開放授權條款第 1 版提供。採分級 12 至 15 合計（400,001 股以上），排除調整數。報表採每週末交易日，計分從下一個交易日開始。 |
@@ -72,6 +72,6 @@ python -m engine.backtest.weekly
 - 取得自選股當日外資持股或補借券時，同份報表中其他股票有當日成交、仍在掛牌期間且缺該欄位，也一併補入。排程紀錄的 `shareholding_market_extra` 和 `sbl_market_extra` 分開計數，不改自選股、持股與評分範圍。
 - 若最近十天內有完整的兩市行情作基準，且某天有一邊自選股與持股以外的成交行情完全缺失，另一邊仍有至少基準最低檔數的一半，就依該日該市場的整批報表補缺。若原本僅有自選股資料，或沒有其他市場的成交證據，就維持原先的自選股及持股回補範圍。
 - 近期補抓與多年歷史回補都會逐欄檢查開高低收、成交股數和金額，以及股價淨值比與殖利率。補行情前確認數字為正且開盤與收盤均落在當日高低範圍內。同一筆行情或估值的新舊非空欄位若互相矛盾，略過該筆並記錄警告。已公布的零殖利率照常採計，只有本益比空白時不重複下載估值。
-- 台銀按月下載限最近三年，期交所 OpenAPI 只有最近一日，備援歷史從 2026-05-25 起。現有資料庫有更早的觀測，重建資料庫時須保留[匯出與還原備份](runbook.md#8-備份與資料)。不可將其他匯率口徑混入即期中價。
+- 台銀按月下載限最近三年，期交所 OpenAPI 只有最近一日。截至 2026-12-31，台指期 CSV 可核對 151 日，另有約 14 個月的滾動 JSON 可核對 288 日，兩者有重疊。來源可能滾動移除舊資料。現有資料庫有更早的觀測，重建資料庫時須保留[匯出與還原備份](runbook.md#8-備份與資料)。不可將其他匯率口徑混入即期中價。
 - 歷史營收與季報可能包含重編。原始申報時間不可得時，月報採次月 10 日，季報沿用系統可用日 5/15、8/14、11/14 及次年 3/31，遇實際延遲申報仍可能有偏差。不同產業欠缺相同科目時留空。股東權益報酬率需要連續四季稅後淨利及權益金額，不能取權益占比當分母。補舊資料時保留既有的同義欄位及零值，例如 `IncomeAfterTax` 與 `IncomeAfterTaxes`。
 - Finnhub 另提供國際新聞與美股財報行事曆，使用原有的選用設定，與這批台股資料無關。

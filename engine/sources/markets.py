@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 from datetime import UTC, date, datetime, time, timedelta
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from engine.sources.common import SourceError, parse_tw_date, to_int, to_number
+from engine.sources.common import SourceError, parse_tw_date, to_number
 from engine.sources.official import market_points
 
 SERIES = ("sox", "tsm_adr", "usd_twd", "foreign_tx_oi", "etf_0050")
@@ -65,18 +66,51 @@ def parse_bot(body: bytes, month: date) -> dict[date, float]:
     return prices
 
 
-def parse_tx_archive(body: bytes, reference: dict) -> dict[date, int]:
-    reader = csv.DictReader(io.StringIO(body.decode("utf-8-sig")))
-    values = {}
-    for row in reader:
-        d = parse_tw_date(row["日期"])
-        net = to_int(row["外資台指期淨未平倉"])
-        if d and net is not None:
-            values[d] = net
+def _verify_tx(values: dict[date, int], reference: dict) -> dict[date, int]:
     overlap = reference.keys() & values.keys()
     if not overlap or any(reference[d] != values[d] for d in overlap):
         raise SourceError("台指期備援檔缺少可核對的交易日，或外資淨未平倉與已知資料不符")
     return values
+
+
+def parse_tx_archive(body: bytes, reference: dict) -> dict[date, int]:
+    reader = csv.DictReader(io.StringIO(body.decode("utf-8-sig")), strict=True)
+    values = {}
+    for row in reader:
+        d = parse_tw_date(row["日期"])
+        net = to_number(row["外資台指期淨未平倉"])
+        if not d or d in values or (net is not None and not net.is_integer()):
+            raise SourceError("台指期 CSV 日期或口數異常")
+        if net is not None:
+            values[d] = int(net)
+    return _verify_tx(values, reference)
+
+
+def parse_tx_cycle(body: bytes, reference: dict, taiex: dict) -> dict[date, int]:
+    """逐日陣列依序為外資、投信、自營商台指期淨未平倉及同日加權指數。"""
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise SourceError("台指期 JSON 日期重複")
+        return result
+
+    try:
+        raw = json.loads(body, object_pairs_hook=unique)
+    except (ValueError, UnicodeError) as exc:
+        raise SourceError("台指期 JSON 無法解析") from exc
+    if not isinstance(raw, dict):
+        raise SourceError("台指期 JSON 結構異常")
+    values = {}
+    for key, row in raw.items():
+        d = parse_tw_date(key)
+        if not d or d.isoformat() != key or not isinstance(row, list) or len(row) != 4:
+            raise SourceError("台指期 JSON 日期或欄位異常")
+        if d not in taiex or None in row:
+            continue
+        if not all(type(v) is int for v in row[:3]) or type(row[3]) not in (float, int) or row[3] != taiex[d]:
+            raise SourceError(f"台指期 JSON 口數或同日加權指數不符 {d}")
+        values[d] = row[0]
+    return _verify_tx(values, reference)
 
 
 def us_prices(exchange, series: str, start: date, end: date) -> dict:
@@ -155,13 +189,21 @@ def missing_points(repo, exchange, series: str, start: date, end: date, warnings
             except SourceError as exc:
                 warnings.append(f"期交所最新資料讀取失敗 {exc}")
             if days - values.keys():
+                check_start = start - timedelta(days=15)
+                known = dict(repo.series(series, check_start, end)) | values
+                cfg = exchange.settings.sources["markets"]
                 try:
-                    known = dict(repo.series(series, start - timedelta(days=15), end)) | values
-                    url = exchange.settings.sources["markets"]["tx_archive"]
-                    archive = parse_tx_archive(exchange.http.get_bytes(url), known)
+                    archive = parse_tx_archive(exchange.http.get_bytes(cfg["tx_archive"]), known)
                     values.update({d: v for d, v in archive.items() if d in days and d not in values})
                 except (SourceError, KeyError, UnicodeError, csv.Error) as exc:
-                    warnings.append(f"期貨歷史資料無法核對 {exc}")
+                    warnings.append(f"期貨 CSV 歷史資料無法核對 {exc}")
+                if days - values.keys() and cfg.get("tx_cycle"):
+                    try:
+                        taiex = dict(repo.series("taiex", check_start, end))
+                        cycle = parse_tx_cycle(exchange.http.get_bytes(cfg["tx_cycle"]), known | values, taiex)
+                        values.update({d: v for d, v in cycle.items() if d in days and d not in values})
+                    except SourceError as exc:
+                        warnings.append(f"期貨 JSON 歷史資料無法核對 {exc}")
         elif series == "etf_0050":
             values = {r["date"]: r["value"] for r in market_points(exchange, series, days)}
         else:
