@@ -6,10 +6,9 @@ import logging
 from datetime import date, timedelta
 
 from engine.sources.common import SourceError, parse_tw_date, pick, to_int, to_number
+from engine.sources.daily_csv import TWSE_KEYS, request_daily
 from engine.sources.exchanges import _col, _is_common_stock, _sbl_balance, _table
 
-TWSE_KEYS = {"prices": "daily_all_site", "valuations": "valuation_site", "institutional": "institutional",
-             "margin": "margin_site", "sbl": "sbl_site", "shareholding": "foreign_holding"}
 log = logging.getLogger(__name__)
 
 
@@ -99,7 +98,7 @@ def daily_archive(exchange, market: str, key: str, day: date) -> list[dict]:
         if key == "institutional":
             params["type"] = "Daily"
         url = exchange.settings.sources["archive"][market][key]
-        payload = exchange.http.get_json(url, params)
+        payload = request_daily(exchange.http, url, market, key, day, params)
     return parse_daily(payload, market, key, day)
 
 

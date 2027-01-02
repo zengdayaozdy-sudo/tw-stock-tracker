@@ -18,6 +18,7 @@ import yaml
 
 from engine.config import CONFIG_DIR, TZ, Settings
 from engine.sources.common import HttpClient, SourceError, parse_tw_date, pick, to_int, to_number
+from engine.sources.daily_csv import TWSE_REPORTS, request_daily
 
 
 def _rows(payload: Any) -> list[dict]:
@@ -152,7 +153,10 @@ class ExchangeClient:
         return url.format(**fmt) if fmt else url
 
     def raw(self, market: str, key: str, **fmt: str) -> Any:
-        return self.http.get_json(self._url(market, key, **fmt))
+        url = self._url(market, key, **fmt)
+        if market == "twse" and key in TWSE_REPORTS and (day := parse_tw_date(fmt.get("date"))):
+            return request_daily(self.http, url, market, TWSE_REPORTS[key], day)
+        return self.http.get_json(url)
 
     def _twse_site(self, key: str, trade_date: date, table_title: str | None = None) -> list[dict] | None:
         """證交所網站版（當天更新）。查無當日資料或格式不符時回傳 None，由呼叫端改用 OpenAPI。"""
