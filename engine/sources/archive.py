@@ -77,6 +77,8 @@ def parse_daily(payload, market: str, key: str, day: date) -> list[dict]:
         if key == "prices" and (not values["close"] or values["close"] <= 0):
             continue
         if any(v is not None for v in values.values()):
+            if key == "prices" and market == "tpex" and r.get("名稱"):
+                values["name"] = str(r["名稱"]).strip()
             rows.append({"stock_id": sid, "date": day, **values})
         elif key == "sbl":
             rejected += 1

@@ -134,6 +134,43 @@ class ExchangeClient:
             self._openapi_date = max((d for d in dates if d), default=None)
         return self._openapi_date
 
+    def _tpex_daily(self, key: str, day: date) -> tuple[list[dict], list[dict]]:
+        """分開回傳待解析的 OpenAPI 列與已正規化的指定日期日報，兩者只會使用一份。"""
+        from engine.sources.archive import daily_archive
+
+        endpoint = {"prices": "daily_all", "valuations": "valuation_all", "institutional": "institutional",
+                    "margin": "margin_all", "sbl": "sbl"}[key]
+        error = None
+        try:
+            rows = _rows(self.raw("tpex", endpoint))
+            if not all(isinstance(r, dict) for r in rows):
+                raise SourceError(f"上櫃 {key} OpenAPI 欄位異動")
+        except SourceError as exc:
+            if any(code in str(exc) for code in ("HTTP 429", "429 Too Many Requests", "403 Forbidden")):
+                raise
+            rows, error = [], exc
+        current = [r for r in rows if parse_tw_date(pick(r, "Date", "資料日期")) == day]
+        if any(_is_common_stock(pick(r, "SecuritiesCompanyCode", "Code", "代號")) for r in current):
+            return current, []
+        try:
+            report = daily_archive(self, "tpex", key, day)
+            if len({r["stock_id"] for r in report}) != len(report):
+                raise SourceError(f"上櫃 {key} 日報代號重複")
+            if key == "prices":
+                for r in report:
+                    if (not r.get("name") or not all((r.get(k) or 0) > 0 for k in
+                            ("open", "high", "low", "close", "volume", "turnover"))
+                            or not r["low"] <= min(r["open"], r["close"]) <= max(r["open"], r["close"]) <= r["high"]):
+                        raise SourceError(f"上櫃 {key} 日報成交價量不完整")
+            if key in ("prices", "margin"):
+                report = [dict(r, market="tpex") for r in report]
+            return [], report
+        except (SourceError, KeyError, ValueError, TypeError, IndexError) as exc:
+            if error is not None:
+                raise SourceError(f"上櫃 {key} OpenAPI 及日報均無法讀取：{error}、{exc}") from exc
+            # 休市或當日尚未發布時保留原日期，交給上層判定，絕不套用查詢日。
+            return rows, []
+
     # ---------- 每日行情 ----------
     def daily_prices(self, trade_date: date) -> list[dict]:
         out: list[dict] = []
@@ -163,7 +200,9 @@ class ExchangeClient:
                     "turnover": to_number(pick(r, "TradeValue", "成交金額")),
                 }
             )
-        for r in _rows(self.raw("tpex", "daily_all")):
+        rows, report = self._tpex_daily("prices", trade_date)
+        out.extend(report)
+        for r in rows:
             code = pick(r, "SecuritiesCompanyCode", "Code", "代號")
             if not _is_common_stock(code):
                 continue
@@ -181,7 +220,7 @@ class ExchangeClient:
                     "low": to_number(pick(r, "Low", "最低")),
                     "close": to_number(pick(r, "Close", "收盤")),
                     "volume": to_int(pick(r, "TradingShares", "TradeVolume", "成交股數")),
-                    "turnover": to_number(pick(r, "TransactionAmount", "TradeValue", "成交金額")),
+                    "turnover": to_number(pick(r, "TransactionAmount", "TradeValue", "成交金額", "成交金額(元)")),
                 }
             )
         return out
@@ -190,8 +229,13 @@ class ExchangeClient:
     def valuations(self, trade_date: date) -> list[dict]:
         out: list[dict] = []
         for market, code_keys in (("twse", ("Code", "證券代號")), ("tpex", ("SecuritiesCompanyCode", "Code"))):
-            site = self._twse_site("valuation_site", trade_date) if market == "twse" else None
-            rows = site if site is not None else _rows(self.raw(market, "valuation_all"))
+            if market == "tpex":
+                site = None
+                rows, report = self._tpex_daily("valuations", trade_date)
+                out.extend(report)
+            else:
+                site = self._twse_site("valuation_site", trade_date)
+                rows = site if site is not None else _rows(self.raw(market, "valuation_all"))
             for r in rows:
                 code = str(pick(r, *code_keys) or "").strip()
                 if not _is_common_stock(code):
@@ -268,7 +312,9 @@ class ExchangeClient:
                     "dealer_net": to_int(_col(r, "自營商買賣超股數", exclude=("外資", "自行", "避險"))),
                 }
             )
-        for r in _rows(self.raw("tpex", "institutional")):
+        rows, report = self._tpex_daily("institutional", trade_date)
+        out.extend(report)
+        for r in rows:
             if parse_tw_date(r.get("Date")) != trade_date:
                 continue
             code = pick(r, "SecuritiesCompanyCode", "Code")
@@ -326,7 +372,12 @@ class ExchangeClient:
             (("twse", ("Code", "股票代號")), ("tpex", ("SecuritiesCompanyCode", "Code")))
         for market, code_keys in markets:
             fallback = self.openapi_date() if market == "twse" else None
-            for r in _rows(self.raw(market, "margin_all")):
+            if market == "tpex":
+                rows, report = self._tpex_daily("margin", trade_date)
+                out.extend(report)
+            else:
+                rows = _rows(self.raw(market, "margin_all"))
+            for r in rows:
                 code = str(pick(r, *code_keys) or "").strip()
                 if not _is_common_stock(code):
                     continue
@@ -362,7 +413,9 @@ class ExchangeClient:
                     balance = _sbl_balance(fields, row, "twse")
                     if balance is not None:
                         out.append({"stock_id": code, "date": trade_date, "sbl_balance": balance})
-        for r in _rows(self.raw("tpex", "sbl")):
+        rows, report = self._tpex_daily("sbl", trade_date)
+        out.extend(report)
+        for r in rows:
             code = str(pick(r, "SecuritiesCompanyCode") or "").strip()
             if not _is_common_stock(code) or parse_tw_date(pick(r, "Date")) != trade_date:
                 continue

@@ -131,8 +131,9 @@ def fetch_daily(
     # 4. 月營收與季報、外資持股與近期籌碼缺口
     warnings = result.quality.warnings
     result.counts["financials"] = refresh_financials(repo, exchange, ids, trade_date, warnings)
-    result.counts.update(repair_recent_reports(repo, exchange, ids, trade_date, warnings))
-    result.counts.update(refresh_chips(repo, exchange, ids, trade_date, warnings))
+    missing_markets = missing_market_dates(repo, ids, trade_date)
+    result.counts.update(repair_recent_reports(repo, exchange, ids, trade_date, warnings, missing_markets))
+    result.counts.update(refresh_chips(repo, exchange, ids, trade_date, warnings, missing_markets))
 
     # 5. 參考價也包含績效比較基準 0050，避免分割誤算跌幅。
     result.counts["adjustments"] = refresh_adjustments(
@@ -275,12 +276,40 @@ def valid_history_patch(row, known, market: str, kind: str, warnings: list[str])
     return any(known.get(c) is None and row.get(c) is not None for c in columns)
 
 
-def repair_recent_reports(repo, exchange, ids: list[str], today: date, warnings: list[str]) -> dict[str, int]:
+def missing_market_dates(repo, ids: list[str], today: date) -> dict[str, list[date]]:
+    """找出只存到單一市場整批行情的日期。原本只存自選股的區間不擴大回補。"""
+    if not ids:
+        return {}
+    rows = repo.conn.execute(
+        "SELECT p.date,s.market,count(*),count(*) FILTER (WHERE NOT (p.stock_id=ANY(%s))) "
+        "FROM daily_prices p JOIN stocks s USING(stock_id) WHERE p.date BETWEEN %s AND %s AND p.close>0 "
+        "AND (s.listed_date IS NULL OR p.date>=s.listed_date) AND (s.delisted_date IS NULL OR p.date<s.delisted_date) "
+        "GROUP BY p.date,s.market", (ids, today - timedelta(days=10), today))
+    totals = {}
+    outside = {}
+    for day, market, total, extra in rows:
+        totals[day] = totals.get(day, 0) + total
+        outside.setdefault(day, {})[market] = extra
+    # 用已完整入庫的交易日作基準。另一市場仍有整批資料，才補該日完全沒存到的那一邊。
+    reference = [v for d, v in outside.items() if totals[d] >= MIN_MARKET_ROWS and v.get("twse") and v.get("tpex")]
+    if not reference:
+        return {}
+    missing = {}
+    for market, other in (("twse", "tpex"), ("tpex", "twse")):
+        typical = min(v[other] for v in reference)
+        missing[market] = [d for d, v in outside.items()
+                           if d < today and not v.get(market) and v.get(other, 0) * 2 >= typical]
+    return missing
+
+
+def repair_recent_reports(repo, exchange, ids: list[str], today: date, warnings: list[str],
+                          missing_markets: dict[str, list[date]] | None = None) -> dict[str, int]:
     """補最近十日內已收盤的舊報表。依市場、日期下載，沒有成交的日子不建立籌碼。"""
     counts = {key + "_history": 0 for key in ("prices", "valuations", "institutional", "margin")}
     if not ids:
         return counts
     start = today - timedelta(days=10)
+    missing_markets = missing_markets or {}
     # 收盤行情全日漏抓時採用加權指數日曆。指數尚未更新時，已存的交易日仍可補缺。
     rows = repo.conn.execute(
         "WITH days AS (SELECT date FROM market_series WHERE series='taiex' AND date>=%s AND date<%s "
@@ -292,8 +321,9 @@ def repair_recent_reports(repo, exchange, ids: list[str], today: date, warnings:
         "FROM stocks s CROSS JOIN days d LEFT JOIN daily_prices p ON p.stock_id=s.stock_id AND p.date=d.date "
         "LEFT JOIN valuations v ON v.stock_id=s.stock_id AND v.date=d.date "
         "LEFT JOIN chips c ON c.stock_id=s.stock_id AND c.date=d.date "
-        "WHERE s.stock_id=ANY(%s) AND (s.listed_date IS NULL OR d.date>=s.listed_date) "
-        "AND (s.delisted_date IS NULL OR d.date<s.delisted_date)", (start, today, start, today, ids))
+        "WHERE (s.stock_id=ANY(%s) OR (s.market='twse' AND d.date=ANY(%s)) OR (s.market='tpex' AND d.date=ANY(%s))) "
+        "AND (s.listed_date IS NULL OR d.date>=s.listed_date) AND (s.delisted_date IS NULL OR d.date<s.delisted_date)",
+        (start, today, start, today, ids, missing_markets.get("twse", []), missing_markets.get("tpex", [])))
     gaps = {}
     partial = {}
     for day, market, sid, close, op, high, low, vol, turnover, pe, pb, dy, inst, margin in rows:
@@ -341,19 +371,25 @@ def repair_recent_reports(repo, exchange, ids: list[str], today: date, warnings:
     return counts
 
 
-def refresh_chips(repo, exchange, ids: list[str], today: date, warnings: list[str]) -> dict[str, int]:
+def refresh_chips(repo, exchange, ids: list[str], today: date, warnings: list[str],
+                  missing_markets: dict[str, list[date]] | None = None) -> dict[str, int]:
     counts = {"shareholding": 0, "sbl_history": 0}
     if not ids:
         return counts
+    tracked = set(ids)
+    missing_markets = missing_markets or {}
     with repo.conn.cursor() as cur:
         cur.execute(
             "SELECT p.date, s.market, p.stock_id, c.foreign_holding_pct IS NULL, c.sbl_balance IS NULL "
             "FROM daily_prices p JOIN stocks s USING (stock_id) LEFT JOIN chips c USING (stock_id,date) "
-            "WHERE p.stock_id = ANY(%s) AND p.date BETWEEN %s AND %s AND p.close > 0 "
+            "WHERE p.date BETWEEN %s AND %s AND p.close > 0 "
+            "AND (p.stock_id=ANY(%s) OR p.date=%s OR (s.market='twse' AND p.date=ANY(%s)) "
+            "OR (s.market='tpex' AND p.date=ANY(%s))) "
             "AND (s.listed_date IS NULL OR p.date>=s.listed_date) "
             "AND (s.delisted_date IS NULL OR p.date<s.delisted_date) "
             "AND (c.foreign_holding_pct IS NULL OR c.sbl_balance IS NULL)",
-            (ids, today - timedelta(days=10), today))
+            (today - timedelta(days=10), today, ids, today,
+             missing_markets.get("twse", []), missing_markets.get("tpex", [])))
         gaps = {}
         for day, market, sid, missing_pct, missing_sbl in cur.fetchall():
             if missing_pct:
@@ -361,6 +397,9 @@ def refresh_chips(repo, exchange, ids: list[str], today: date, warnings: list[st
             if missing_sbl:
                 gaps.setdefault((day, market, "sbl"), set()).add(sid)
     for (day, market, key), missing in sorted(gaps.items(), reverse=True):
+        required = missing & tracked
+        if not required and day not in missing_markets.get(market, []):
+            continue  # 沿用自選股已需下載的當日整批資料，不為其他單一股票額外查詢。
         try:
             rows = []
             if key == "shareholding" and day == today:
@@ -369,14 +408,26 @@ def refresh_chips(repo, exchange, ids: list[str], today: date, warnings: list[st
                 except DATA_ERRORS:
                     if market != "tpex":
                         raise
-            if not rows or (market == "tpex" and missing - {r["stock_id"] for r in rows}):
-                rows = archive.daily_archive(exchange, market, key, day)
-            total = repo.upsert_chips([r for r in rows if r["stock_id"] in missing], missing_only=True)
+            valid = {r["stock_id"]: r for r in rows if r["date"] == day and r["stock_id"] in missing}
+            if not valid or (market == "tpex" and required - valid.keys()):
+                try:
+                    for r in archive.daily_archive(exchange, market, key, day):
+                        if r["date"] == day and r["stock_id"] in missing:
+                            valid.setdefault(r["stock_id"], r)
+                except DATA_ERRORS as exc:
+                    if not valid:
+                        raise
+                    warnings.append(f"{market} {day} {key} 備援失敗，保留已取得的資料 {exc}")
+            repo.upsert_chips(valid.values(), missing_only=True)
+            total = len(required & valid.keys())
+            if len(valid) > total:
+                extra = key + "_market_extra"
+                counts[extra] = counts.get(extra, 0) + len(valid) - total
             counts["shareholding" if key == "shareholding" else "sbl_history"] += total
             if key == "shareholding" and day == today:
                 counts[f"foreign_holding_{market}"] = total
-                if total < len(missing):
-                    warnings.append(f"{market} {day} 缺少 {len(missing)-total} 檔外資持股比例")
+                if total < len(required):
+                    warnings.append(f"{market} {day} 缺少 {len(required)-total} 檔外資持股比例")
         except DATA_ERRORS as exc:
             warnings.append(f"{market} {day} {key} 補抓失敗 {exc}")
     return counts
