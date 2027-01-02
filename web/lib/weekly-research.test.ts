@@ -22,6 +22,16 @@ describe("每週回測摘要", () => {
     const reference = { delay_days: 14, entry_score: 70, exit_score: 50, trailing_percent: 0.08, breakeven_at: null,
       slips: [0.001, 0.002, 0.003, 0.005], rows: [row, second] };
     expect(weeklyReport({ ...input, reference })?.reference?.rows).toEqual([row, second]);
+    const odd = { missing: 0, no_volume: 3, insufficient: 1, bought: 12, sold: 11, metrics: stats };
+    const odd_lots = { expected: 72100, available: 72098, zero_volume: 40, fingerprint: "1".repeat(16),
+      rows: reference.rows.map(({ limit }) => ({ limit, standard: odd, delayed: { ...odd, missing: 1, metrics: null } })) };
+    const withQuotes = (patch = {}) =>
+      weeklyReport({ ...input, reference: { ...reference, odd_lots: { ...odd_lots, ...patch } } });
+    expect(withQuotes()?.reference?.odd_lots).toEqual(odd_lots);
+    expect(withQuotes({ available: 0, zero_volume: 0, rows: [] })).not.toBeNull();
+    expect(withQuotes({ available: 80_000 })).toBeNull();
+    expect(withQuotes({ rows: odd_lots.rows.slice(1) })).toBeNull();
+    expect(withQuotes({ rows: odd_lots.rows.map((r) => ({ ...r, standard: { ...odd, missing: 1 } })) })).toBeNull();
     expect(weeklyReport({ ...input, reference: { ...reference, rows: reference.rows.map((r) => (
       { ...r, periods: 0, rolling_worst: null }
     )) } })?.reference?.rows[1].rolling_worst).toBeNull();

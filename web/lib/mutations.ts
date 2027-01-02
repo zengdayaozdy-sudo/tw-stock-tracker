@@ -137,7 +137,7 @@ export async function recordTrade(input: TradeInput): Promise<Result> {
       const lookback = addDays(date, -(risk.exit.signal_lookback_days ?? 5));
       const signals = await sql`
         SELECT date, horizon, triggers, entry_low, entry_high, stop_loss, take_profit, suggested_lots, reason
-        FROM signals WHERE stock_id = ${stockId} AND side = ${side} AND date BETWEEN ${lookback} AND ${date}
+        FROM eligible_signals WHERE stock_id = ${stockId} AND side = ${side} AND date BETWEEN ${lookback} AND ${date}
         ORDER BY date DESC, horizon DESC LIMIT 1`;
       const signal = signals[0] ?? null;
       const scoreRows = await sql`

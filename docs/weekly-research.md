@@ -55,15 +55,20 @@ python -m engine.backtest.weekly
 | 外資台指期淨未平倉 | [期交所 OpenAPI](https://openapi.taifex.com.tw/) | 僅取臺股期貨的外資及陸資，核對多方減空方。缺漏依序查[每日籌碼 CSV](https://github.com/optoptoptopt/taiwan-futures-daily)與[結算週期逐日 JSON](https://github.com/tw-daily-board/tw-stock-daily/blob/main/data/cycle_hist.json)。兩份民間彙整都須與已知口數至少重疊一天，所有重疊值一致。JSON 另核對每個交易日的加權指數。 |
 | 美元兌台幣 | [臺灣銀行歷史牌告](https://rate.bot.com.tw/xrt/history) | 取美元即期買賣中價。任一側缺值就略過。 |
 | 費半與台積電 ADR | [Nasdaq SOX](https://www.nasdaq.com/market-activity/index/sox/historical)、[Nasdaq TSM](https://www.nasdaq.com/market-activity/stocks/tsm/historical) | [Yahoo Finance](https://finance.yahoo.com/quote/TSM/history/) 為備援，費半另有 [FRED](https://fred.stlouisfed.org/series/NASDAQSOX)。按紐約交易日記錄原始收盤價，台股燈號只使用當日以前的美股資料。 |
-| 集保大戶持股 | [臺灣集中保管結算所股權分散表](https://data.gov.tw/dataset/11452) 及 [wirelessr 的公開歸檔](https://github.com/wirelessr/tdcc-opendata-archive) | 原始資料依政府資料開放授權條款第 1 版提供。採分級 12 至 15 合計（400,001 股以上），排除調整數。報表採每週末交易日，計分從下一個交易日開始。 |
-| 董監質押比 | [證交所彙總表](https://openapi.twse.com.tw/v1/opendata/t187ap09_L)、[櫃買彙總表](https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap09_O) | 交易所介面讀取失敗才讀同一份 [上市 CSV](https://data.gov.tw/dataset/43532) 或 [上櫃 CSV](https://data.gov.tw/dataset/43533)。依實際出表日期保存，兩市均為不定期更新。僅採表內的數字，缺席公司保留原值及原日期，明列 0% 才列為零。兩市日期不一致、出表日超前、比率超界或代號重複時保留舊資料。 |
+| 集保大戶持股 | [集保 OpenAPI](https://openapi.tdcc.com.tw/swagger-ui/index.html)、[政府資料開放平臺 CSV](https://data.gov.tw/dataset/11452) | 分級 12 至 15 合計，排除調整數。每週資料從下一個交易日開始計入。歸檔僅在核對來源後用於補缺。 |
+| 董監質押比 | [公開資訊觀測站 IRB180](https://mops.twse.com.tw/mops/#/web/IRB180)、[證交所彙總表](https://openapi.twse.com.tw/v1/opendata/t187ap09_L)及[櫃買彙總表](https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap09_O) | 依月份、交易所、實際出表日留存。每日檢查最近兩個月，轉板當月分開保存，日期不倒退。 |
+| 法說會 | [公開資訊觀測站法人說明會一覽表](https://mopsov.twse.com.tw/mops/web/t100sb02_1) | 排除取消場次。來源失敗或回傳空表保留原紀錄。沒有原公告時間的場次只用於日程提醒。 |
+| 交易限制 | [上市注意](https://www.twse.com.tw/zh/announcement/notice.html)、[處置](https://www.twse.com.tw/zh/announcement/punish.html)、[變更交易](https://www.twse.com.tw/zh/trading/twt85u.html)及[上櫃注意](https://www.tpex.org.tw/zh-tw/announce/market/attention.html)、[處置](https://www.tpex.org.tw/zh-tw/announce/market/disposal.html)、[變更交易](https://www.tpex.org.tw/zh-tw/mainboard/trading/info/altered.html) | 注意採公告日，處置採已公告且當日仍生效的期間，變更交易只讀指定交易日。分盤和停止交易各自有獨立欄位。 |
+| 盤中零股 | [證交所](https://www.twse.com.tw/zh/trading/historical/twtc7u.html)、[櫃買中心](https://www.tpex.org.tw/zh-tw/mainboard/trading/info/odd-lot/pricing.html) | 對照組沿用一般交易訊號和收盤估值，未滿一張使用零股行情。全天成交量不足不成交，委託缺行情不列績效。日報無法還原排隊、逐筆撮合或部分成交。 |
 | 盤中報價 | [證交所 MIS](https://mis.twse.com.tw/) | 盤中停損只採用當天監控時段內有時間戳記的正價報價，預留一分鐘供請求來回及時鐘差。報價仍可能延遲，略過的筆數記在心跳紀錄的 `ignored_quotes`。 |
 
 ### 歷史回補與限制
 
+- 月營收先查彙總表。個別公司缺漏時依股票代號與年月查[個股申報](https://mops.twse.com.tw/mops/#/web/t05st10_ifrs)，海外公司取新台幣。查無申報才檢查次月表的「上月營收」，採次月表可用日。歷史月報缺逐筆公告時間，預設以次月 10 日估計，另做延後公告試算。
+
 - 上市和上櫃的成交價量、估值、三大法人、融資融券、借券賣出與外資持股共 12 種指定日期日報，JSON 暫時失敗、缺表或回傳錯日，會用原查詢條件再取同日 CSV。官方明示無資料、限制流量或拒絕存取時不改用 CSV。備援會核對標題、日期、欄名、代號唯一性與最低筆數，另查成交價量、法人買賣差和合計。兩種格式由同一交易所發布，數字相符只說明兩套讀取方式一致。若交易所中斷服務，仍可能需要等下一次回補。
-- 每週維護的 `holders` 先讀官方當期股權分散表。以加權指數日曆判定各週末交易日，假日提早收盤的週別也會檢查。只補自選股與持股掛牌期間有成交價的週末，跳過當週。歸檔自 2026-04-30 起持續留存。預設每次檢查最新四個缺漏週，需要一次查完整個期間可執行 `python -m engine.cli holders --history`。
-- 有缺週才讀取歸檔。先核對當週整檔大戶比率與官方一致，再檢查各週日期、分級、比例及已有紀錄。來源未同步或資料衝突會留下提示，不改舊值。網站分開顯示集保及董監質押的最近報表日期，涵蓋率只表示那一期的完整度。董監質押僅保存最新一次出表，不能還原更早每一期的實況。
+- `holders` 每週先讀官方股權分散表。以 [wirelessr](https://github.com/wirelessr/tdcc-opendata-archive) 持續歸檔的週檔補缺，較早資料由 [ZCWUB](https://github.com/ZCWUB/00631l-holders/tree/main/data/tdcc) 及 [vicleetw](https://github.com/vicleetw/SmartFlowAI-TDCC) 核對後固定版本與檔案內容。可查範圍有限，執行 `python -m engine.cli holders --history` 檢查可取得的週別。
+- 集保和質押的涵蓋率只表示各自最近報表的完整度。董監質押依公告日查歷史，超過有效期限後視為缺值。缺週、來源未同步或比率不一致均不以零補齊。
 - 財報的流動和非流動合約負債分列，訂單能見度只採流動項目。金融業損益表列示的淨收益另存為 `NetRevenue`，不作一般營業收入或稅後淨利。
 - 同季缺少至少 50 家申報時，優先下載該季整批檔。同一次作業會共用已核對的前三季累計，計算第四季時只採同一公司的同一種報表。下載有上限，僅讀取指定公司檔案，結束即關閉暫存。少量回補、整批延遲或單檔異常時，回到逐家核對。若期限已過 180 天且來源明示沒有該期申報或缺少同口徑的前期累計，記錄提示並保留空白。暫時性連線錯誤仍會重試。
 - 新增自選股即使有足夠的股價歷史，仍會檢查是否缺少較早的營收與季報。由每日主流程的 `backfill-new` 逐批處理，手動 `backfill --years 5` 可執行更長時間。兩者的進度分別存在 `settings`，每次依相同清單與年數接續。先抓近期財報、籌碼、年線，再補其餘歷史。網站「系統狀態」可看涵蓋檔數、回補待辦與市場指標日期。

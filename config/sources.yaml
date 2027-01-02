@@ -19,6 +19,20 @@ markets:
 
 # 過去交易日的整批明細，日期格式依市場而異
 archive:
+  # 注意股按公布日查，處置股按生效期間查，變更交易按交易日查。
+  restrictions:
+    twse:
+      attention: https://www.twse.com.tw/rwd/zh/announcement/notice
+      disposition: https://www.twse.com.tw/rwd/zh/announcement/punish
+      full_delivery: https://www.twse.com.tw/rwd/zh/fullDelivery/TWT85U
+    tpex:
+      attention: https://www.tpex.org.tw/www/zh-tw/bulletin/attention
+      disposition: https://www.tpex.org.tw/www/zh-tw/bulletin/disposal
+      full_delivery: https://www.tpex.org.tw/www/zh-tw/afterTrading/chtm
+  # 盤中零股與一般交易、盤後零股的撮合不同，分開讀取。
+  odd_lots:
+    twse: https://www.twse.com.tw/rwd/zh/afterTrading/TWTC7U
+    tpex: https://www.tpex.org.tw/www/zh-tw/afterTrading/oddQuote
   tpex:
     prices: https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes
     valuations: https://www.tpex.org.tw/www/zh-tw/afterTrading/peQryDate
@@ -103,8 +117,33 @@ tdcc:
   verified: true   # 2026-11-09 實測：CSV，約 7 萬列，只有最新一週
   # 集保股權分散表由官方提供，歷史歸檔須先核對同週官方資料
   holding_distribution: https://opendata.tdcc.com.tw/getOD.ashx?id=1-5
+  holding_distribution_json: https://openapi.tdcc.com.tw/v1/opendata/1-5
   archive: https://raw.githubusercontent.com/wirelessr/tdcc-opendata-archive/main/snapshots/{year}/{day}.csv
   archive_start: "2026-04-30"
+  # 固定版的早期週檔只在手動核對歷史時讀取，檔案逐份比對 SHA-256。
+  original_csv: https://raw.githubusercontent.com/vicleetw/SmartFlowAI-TDCC/43edb459fdd7e20c1ee898720847148169541520/data/{compact}.csv
+  share_counts: https://raw.githubusercontent.com/ZCWUB/00631l-holders/0543e0e0649bc0a54b1c7f42994cbcb85f2de7b5/data/tdcc/{day}.csv
+  early_files:
+    "2025-12-05": {format: share_counts, sha256: "8aa83c47bd9e5564a167690530dc1c0100bdf7ae8b425938ab64426774d4397a"}
+    "2025-12-12": {format: share_counts, sha256: "1ee542635afd82300991ad09415db69988eb98328da2c3628383b4130b1215f1"}
+    "2025-12-19": {format: share_counts, sha256: "a2abce77277dedf14f3f2a0eb9c3430bfd3809af6230872dede647c539c30cec"}
+    "2025-12-26": {format: share_counts, sha256: "a4198a169baee8d373d23321b550e8374f4cc840383dddd04b110f413820c713"}
+    "2026-01-02": {format: share_counts, sha256: "3c397a0fd3498d7433724c4435eeeeb76a73170f9cae8cd58622ca28b0270dc9"}
+    "2026-01-09": {format: share_counts, sha256: "c4e6bf55c91eb43199ed5bcdc7cc7a21f70e4a5a7db922c939afba075bfc821f"}
+    "2026-01-16": {format: share_counts, sha256: "98bf651e78b8a4dfeefa12832520bdc5ca93668b27e441f387d83d7b1a6c74b5"}
+    "2026-01-23": {format: share_counts, sha256: "dab8960eb3b736cf720cb20783b64111accde3d0a847f671cfdbb9ad37440f3b"}
+    "2026-01-30": {format: share_counts, sha256: "e57e72ef886c6227d1381e2b06e6be8db9126ed6670ac7cfb3a3f289f9d0646b"}
+    "2026-02-06": {format: share_counts, sha256: "178f3b6ab46b86ae8231ea2006a59a2b31c0a2aae730aad73bfda0e007fd7139"}
+    "2026-02-13": {format: share_counts, sha256: "23a2b0968624b96b50eab95b48fcdd1556183febc7366601640d25c31cf6d1c0"}
+    "2026-02-26": {format: share_counts, sha256: "8c33f7ffc278f7d757e3b5ddea8787b7ac6e0f9efabd7e9dd9c8d46946e79c31"}
+    "2026-03-06": {format: share_counts, sha256: "7ddb7f56d1043b2cdaa929c932ba71d91054df46dee0d70fd341e31fd79e8af8"}
+    "2026-03-13": {format: share_counts, sha256: "5491f07286a6908218066dd75fed7aaa98381725b35272d98d2cf828a1c41596"}
+    "2026-03-20": {format: share_counts, sha256: "f10fce7405fa056bfb99edfa54507dc4fa3530d71a15559a95c6d845cdef3e71"}
+    "2026-03-27": {format: share_counts, sha256: "c71d9e1966b9420f8e70d5b2eadd818137c8e685080aadb4cfcb9688365e2e0a"}
+    "2026-04-02": {format: share_counts, sha256: "23e0cc95cb278c9a1b4aefa0d74d6364c4c5143662b47c857435ca4bba2d67d5"}
+    "2026-04-10": {format: share_counts, sha256: "f59430ca4e39899a255e1cefbccd2e1ed25dafa5a2149264728e836fa710b032"}
+    "2026-04-17": {format: original_csv, sha256: "29c23b4312f4943079e4cc11b2e345d5e4348991d878f287ffe9db36415b6084"}
+    "2026-04-24": {format: original_csv, sha256: "0b0e0f17c0b598692878fce0898eabe53d666087b1b3687cd312ecafcd170364"}
   weeks_per_run: 4
   major_holder_min_level: 12   # 分級 12（400,001 股以上＝400 張以上）到 15 視為大戶
 
@@ -117,6 +156,10 @@ ai:
 #      上市、上櫃、興櫃、公開發行全部一起回傳（一天約 600 則）；每日清單含前一日 17:30 以後的訊息
 # 明細：POST 列表每筆的 parameters → result.titles 與 result.data，取「說明」欄
 mops:
+  # 公開資訊觀測站「法人說明會一覽表」，依市場及月份查詢。
+  conferences: https://mopsov.twse.com.tw/mops/web/ajax_t100sb02_1
+  # 董事、監察人質權設定占實際持有股數月報。上市及上櫃各有自己的出表日。
+  pledge_month: https://siis.twse.com.tw/publish/{market}/{year}IRB180_{month:02d}.HTM
   verified: true
   # 上市 L、上櫃 O。對應交易所 OpenAPI 連線失敗時才讀取整批 CSV。
   csv:
@@ -128,6 +171,8 @@ mops:
   quarter_bulk: https://mopsov.twse.com.tw/server-java/FileDownLoad?step=9&functionName=show_file2&fileName=tifrs-{year}Q{quarter}.zip&filePath=/ifrs/{year}/
   quarter_bulk_min_issuers: 50
   revenue: https://mopsov.twse.com.tw/nas/t21/{market}/t21sc03_{year}_{month}_{part}.html
+  # 彙總表重製時可能移除終止上市櫃的公司。缺少時按公司及年月查詢原申報。
+  revenue_company: https://mops.twse.com.tw/mops/api/t05st10_ifrs
   announcements: https://mops.twse.com.tw/mops/api/t05st02
   announcement_detail: https://mops.twse.com.tw/mops/api/t05st02_detail
   page: https://mops.twse.com.tw/mops/#/web/t05st02
@@ -135,6 +180,8 @@ mops:
 
 http:
   min_intervals:
+    mops.twse.com.tw: 4.5
+    siis.twse.com.tw: 4
     mopsov.twse.com.tw: 3
     mopsfin.twse.com.tw: 3
     www.twse.com.tw: 1.5

@@ -190,6 +190,20 @@ python -m engine.cli notify --date 2026-11-06 --resend
 日常 `fetch` 使用兩個市場的當日資料。過去日期的自選股資料使用 `backfill`，市場指標使用 `backtest-data`。補跑指定日期前，先核對股價與財報期別，避免交易狀態混入其他日期。細節見[公開來源與回補限制](weekly-research.md)。
 
 
+### 補查交易所與公開資訊觀測站
+
+```bash
+python -m engine.cli migrate
+python -m engine.cli backfill --status-history --years 5
+python -m engine.cli backfill --odd-lots --years 5
+python -m engine.cli backfill --pledges --years 5
+python -m engine.cli holders --history
+```
+
+交易限制以加權指數的交易日為準，零股以個股一般行情的日期為準。先補齊相應的日曆與價格。已核對的空清單仍算完成，沒有收到資料的日期保持待查。重新執行會跳過已完成的交易狀態和零股日報。月報和集保歸檔只補可核對的數值。對外服務限流時先暫停，保留已保存的結果。
+
+當日交易狀態以兩個市場各三類報表為準。查不到時保留原標記並顯示警告，當天也可由 OpenAPI 補充。補跑舊日期不會改掉最新交易日的標記。買進訊號、每日計畫、觀察和醞釀名單均按當日已確認的限制排除。原始訊號、報告和推播紀錄仍可供查核，已送出的訊息不會同步變更。更正不會自動增加原先漏掉的買進訊號，也不會變更持股或成交紀錄。
+
 ## 6. 常見錯誤
 
 | 症狀 | 原因 | 處理 |

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from calendar import monthrange
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from html import unescape
 
@@ -15,6 +15,10 @@ from engine.sources.exchanges import _is_common_stock
 
 class StatementUnavailable(SourceError):
     """來源明示沒有同口徑申報。與下載失敗、格式異動區分，舊報表可保留空白。"""
+
+
+class VoluntaryDisclosure(StatementUnavailable):
+    """非強制申報，資料庫保留空白。"""
 
 
 def revenue_published_date(year: int, month: int) -> date:
@@ -34,29 +38,89 @@ def decode_tw(body: bytes) -> str:
         return body.decode("cp950", errors="replace")
 
 
-def parse_revenue_archive(body: bytes, market: str, year: int, month: int) -> list[dict]:
+def parse_revenue_archive(body: bytes, market: str, year: int, month: int, *, previous: bool = False) -> list[dict]:
     html = decode_tw(body)
     title = {"twse": "上市", "tpex": "上櫃"}[market]
     if not re.search(rf"{title}公司{year-1911}年0?{month}月份", html) or "營業收入統計表" not in html:
         raise SourceError(f"{title}月營收期別不符 {year}-{month:02d}")
+    # 次月才得知的數值只回填所屬月份，保留出處那一期的可用日。
+    period = date(year, month, 1)
+    before_amount = r"<tr\b[^>]*>\s*<td\b[^>]*>\s*(\d{4})\s*</td>\s*<td\b[^>]*>[^<]*</td>"
+    if previous:
+        labels = "".join(unescape(re.sub(r"<[^>]*>", "", html)).split())
+        if "公司代號公司名稱當月營收上月營收去年當月營收" not in labels:
+            raise SourceError(f"{title}上月營收欄位不符")
+        before_amount += r"\s*<td\b[^>]*>[^<]*</td>"
+        period -= timedelta(days=1)
     rows = {}
-    for match in re.finditer(r"<tr\b[^>]*>\s*<td\b[^>]*>\s*(\d{4})\s*</td>\s*<td\b[^>]*>[^<]*</td>"
-                             r"\s*<td\b[^>]*>\s*([^<]*)</td>", html, re.I):
+    for match in re.finditer(before_amount + r"\s*<td\b[^>]*>\s*([^<]*)</td>", html, re.I):
         sid, raw = match.groups()
         value = to_int(unescape(raw))
         if not _is_common_stock(sid) or value is None:
             continue
-        rows[sid] = {"stock_id": sid, "period_type": "month", "period": f"{year}-{month:02d}",
+        if sid in rows and rows[sid]["metrics"]["revenue"] != value * 1000:
+            raise SourceError(f"{sid} 月營收出現不同數值")
+        rows[sid] = {"stock_id": sid, "period_type": "month", "period": period.strftime("%Y-%m"),
                      "published_date": revenue_published_date(year, month), "metrics": {"revenue": value * 1000}}
     if not rows:
         raise SourceError(f"{title}月營收查無有效欄位")
     return list(rows.values())
 
 
-def revenue_archive(exchange, market: str, month: date, part: int = 0) -> list[dict]:
+def revenue_archive(exchange, market: str, month: date, part: int = 0, *, previous: bool = False) -> list[dict]:
     url = exchange.settings.sources["mops"]["revenue"].format(
         market={"twse": "sii", "tpex": "otc"}[market], year=month.year - 1911, month=month.month, part=part)
-    return parse_revenue_archive(exchange.http.get_bytes(url), market, month.year, month.month)
+    return parse_revenue_archive(exchange.http.get_bytes(url), market, month.year, month.month, previous=previous)
+
+
+def parse_company_revenue(payload: dict, sid: str, month: date) -> dict:
+    """單一公司月營收。本月新台幣為仟元，外國公司另列功能性貨幣。"""
+    if not _is_common_stock(sid) or not isinstance(payload, dict):
+        raise SourceError("月營收公司代號或回應格式錯誤")
+    if payload.get("result") is None:
+        if payload.get("code") == 406 and payload.get("message") == "查無相符資料":
+            raise StatementUnavailable(f"{sid} 查無 {month:%Y-%m} 月營收")
+        if payload.get("code") == 500 and payload.get("message") == "本項目對發行臺灣存託憑證之公司屬自願申報":
+            raise VoluntaryDisclosure(f"{sid} 存託憑證自願申報")
+    if payload.get("code") != 200 or not isinstance(payload.get("result"), dict):
+        raise SourceError(f"{sid} 月營收查詢未成功")
+    result = payload["result"]
+    if str(result.get("yymm")) != f"{month.year - 1911}{month.month:02d}":
+        raise SourceError(f"{sid} 月營收期別不符")
+    if not result.get("companyAbbreviation") or str(result.get("companyId", sid)) != sid:
+        raise SourceError(f"{sid} 月營收公司資料不符")
+    titles = result.get("titles")
+    if (not isinstance(titles, list) or len(titles) != 2 or not all(isinstance(t, dict) for t in titles)
+            or titles[0].get("main") != "項目" or titles[1].get("main") not in {"營業收入淨額", "合併營業收入淨額"}):
+        raise SourceError(f"{sid} 月營收表頭不符")
+    sub = titles[1].get("sub")
+    if not isinstance(sub, list) or not all(isinstance(t, dict) for t in sub):
+        raise SourceError(f"{sid} 月營收幣別不明")
+    names = [t.get("main") for t in sub]
+    if names and names.count("新台幣") != 1:
+        raise SourceError(f"{sid} 月營收缺少唯一新台幣欄位")
+    data = result.get("data")
+    if not isinstance(data, list):
+        raise SourceError(f"{sid} 月營收缺資料表")
+    rows = [row for row in data if isinstance(row, list) and row and row[0] == "本月"]
+    if len(rows) != 1 or len(rows[0]) != 1 + max(1, len(names)):
+        raise SourceError(f"{sid} 月營收本月欄位不符")
+    column = 1 + names.index("新台幣") if names else 1
+    raw = str(rows[0][column]).strip()
+    if not re.fullmatch(r"[+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)", raw):
+        raise SourceError(f"{sid} 月營收金額不明")
+    return {"stock_id": sid, "period_type": "month", "period": month.strftime("%Y-%m"),
+            "published_date": revenue_published_date(month.year, month.month),
+            "metrics": {"revenue": int(raw.replace(",", "")) * 1000}}
+
+
+def company_revenue(exchange, sid: str, month: date) -> dict:
+    if not _is_common_stock(sid):
+        raise SourceError("月營收公司代號錯誤")
+    url = exchange.settings.sources["mops"]["revenue_company"]
+    fields = {"companyId": sid, "dataType": "2", "year": str(month.year - 1911),
+              "month": str(month.month), "subsidiaryCompanyId": ""}
+    return parse_company_revenue(exchange.http.post_json(url, fields), sid, month)
 
 
 # 名稱只接受對應會計科目。金融業沒有一般製造業的毛利／營業成本時保留缺值。

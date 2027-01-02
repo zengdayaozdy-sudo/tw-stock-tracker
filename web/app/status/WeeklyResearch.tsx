@@ -91,6 +91,58 @@ function Reference({ report }: { report: WeeklyReport }) {
   );
 }
 
+function OddLotAudit({ report }: { report: WeeklyReport }) {
+  const ref = report.reference;
+  const audit = ref?.odd_lots;
+  if (!ref || !audit) return null;
+  const base = audit.rows[0]?.standard;
+  const missing = audit.rows.some((r) => r.standard.missing || r.delayed.missing);
+  const risk = (v?: number) => v != null && v < report.max_drawdown
+    ? <span className={`tag warn ${styles.breach}`} title="超過回撤門檻">{pct(v, 2)}</span> : pct(v, 2);
+  return (
+    <details className={styles.details}>
+      <summary>盤中零股成交對照</summary>
+      <p className={styles.explanation}>
+        {audit.expected.toLocaleString("zh-TW")} 筆個股日行情中，有 {audit.available.toLocaleString("zh-TW")} 筆零股日報，
+        其中 {audit.zero_volume.toLocaleString("zh-TW")} 筆零成交。
+        {base?.metrics && <>現行組平倉 {base.metrics.trades} 筆，其中 {base.sold} 筆為零股。</>}
+        {!audit.available && "取得零股日報後才會列出對照。"}
+      </p>
+      {!!audit.rows.length && (
+        <>
+          <div className="table-wrap">
+            <table aria-label="一般行情與盤中零股成交對照">
+              <thead>
+                <tr><th>單檔上限</th><th className="n">原試算</th><th className="n">零股分流</th><th className="n">壓力回撤</th></tr>
+              </thead>
+              <tbody>
+                {audit.rows.map((row, i) => {
+                  const original = ref.rows[i];
+                  const actual = row.standard.metrics;
+                  return (
+                    <tr key={`${i}-${row.limit}`}>
+                      <td>{original.baseline ? "現行" : "對照"} {pct(row.limit, 0, false)}</td>
+                      <td className="n">{pct(original.cagr, 2)}<br />{risk(original.max_drawdown)}</td>
+                      <td className="n">{pct(actual?.cagr, 2)}<br />{risk(actual?.max_drawdown)}</td>
+                      <td className="n">{risk(row.delayed.metrics?.max_drawdown)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <p className={styles.note}>
+            原試算和零股分流上排為年化報酬，下排為最大回撤。分流只替換零股的成交行情，保留原選股與收盤估值。
+            壓力回撤另將財報和月營收延後 {ref.delay_days} 天，滑價提高到 {pct(Math.max(...ref.slips), 2, false)}。
+            當日成交股數不足時不成交。日報無法還原排隊順序或部分成交。
+            {missing && "破折號表示委託缺少當日零股行情，該次試算未列績效。"}
+          </p>
+        </>
+      )}
+    </details>
+  );
+}
+
 function Validation({ report }: { report: WeeklyReport }) {
   return (
     <details className={styles.details}>
@@ -168,6 +220,7 @@ export function WeeklyResearch({ entry, today }: {
           </div>
           <Validation report={report} />
           <Reference report={report} />
+          <OddLotAudit report={report} />
         </div>
       )}
     </Panel>

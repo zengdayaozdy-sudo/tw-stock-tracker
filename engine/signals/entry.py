@@ -110,8 +110,11 @@ def institutional_streak(chips: pd.DataFrame, as_of: date, days: int) -> dict | 
     c = _upto(chips, as_of)
     if c.empty or c.index[-1] != pd.Timestamp(as_of):
         return None  # 當日法人資料缺漏不判斷
-    c = c.iloc[-days:]
-    tail = c["foreign_net"].fillna(0).astype(float) + c["trust_net"].fillna(0).astype(float)
+    if len(c) < days:
+        return None
+    foreign = c["foreign_net"].to_numpy(dtype=float, copy=False, na_value=0.0)[-days:]
+    trust = c["trust_net"].to_numpy(dtype=float, copy=False, na_value=0.0)[-days:]
+    tail = foreign + trust
     if len(tail) == days and (tail > 0).all():
         return {"days": days, "net_shares": int(tail.sum())}
     return None
@@ -175,7 +178,9 @@ def entry_triggers(prices: pd.DataFrame, chips: pd.DataFrame, as_of: date, cfg: 
 
     conditions：要檢查的條件（預設為 cfg["entry_conditions"]）；反彈期間由盤勢模式加入領先型條件。
     """
-    p = _upto(prices, as_of).dropna(subset=["close"])
+    p = _upto(prices, as_of)
+    if p["close"].hasnans:
+        p = p.dropna(subset=["close"])
     if p.empty or p.index[-1] != pd.Timestamp(as_of):
         return {}
     close = p["close"].astype(float)

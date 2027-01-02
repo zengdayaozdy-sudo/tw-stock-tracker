@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
-from functools import cached_property
+from functools import cached_property, lru_cache
 from typing import Any
 
 import numpy as np
@@ -33,6 +33,12 @@ METRIC_KEYS = {
 }
 
 
+@lru_cache(maxsize=8192)
+def _ticks(day: date | pd.Timestamp, unit: str) -> int:
+    """同一評分日由所有股票共用，依各序列實際使用的秒、毫秒、微秒或奈秒換算。"""
+    return int(pd.Timestamp(day).as_unit(unit).asm8.view(np.int64))
+
+
 @dataclass
 class Indicator:
     series: pd.Series
@@ -49,7 +55,20 @@ class Indicator:
     def _values(self) -> np.ndarray:
         return self._valid.to_numpy(dtype=float, copy=False)
 
+    @cached_property
+    def _times(self) -> tuple[np.ndarray, str, int] | None:
+        # 日線和公告日共用已排序的時間索引。特殊日期或時區沿用 pandas 的比較。
+        index = self._valid.index
+        if not isinstance(index, pd.DatetimeIndex) or index.tz is not None or index.hasnans:
+            return None
+        per_day = np.timedelta64(1, "D") // np.timedelta64(1, index.unit)
+        return index.asi8, index.unit, int(per_day)
+
     def _window(self, as_of: date, after: pd.Timestamp | None) -> slice:
+        if self._times is not None and not getattr(as_of, "tzinfo", None) and not getattr(after, "tzinfo", None):
+            stamps, unit, _ = self._times
+            lo = stamps.searchsorted(_ticks(after, unit), side="right") if after is not None else 0
+            return slice(lo, stamps.searchsorted(_ticks(as_of, unit), side="right"))
         s = self._valid
         if s.empty:
             return slice(0, 0)
@@ -64,6 +83,16 @@ class Indicator:
         return self._values[self._window(as_of, after)]
 
     def current(self, as_of: date, max_stale_days: int | None = None) -> float | None:
+        if self._times is not None and not getattr(as_of, "tzinfo", None):
+            stamps, unit, per_day = self._times
+            if not len(stamps):
+                return None
+            now = _ticks(as_of, unit)
+            i = stamps.searchsorted(now, side="right") - 1
+            # 保留原本按完整日數判斷逾期的邊界，避免遇到盤中時間多算一天。
+            if i < 0 or (max_stale_days is not None and now - int(stamps[i]) >= (max_stale_days + 1) * per_day):
+                return None
+            return float(self._values[i])
         s = self._valid
         if s.empty:
             return None
@@ -163,15 +192,35 @@ def pledge_value(pct: float) -> float:
     return 0.5 if pct < 30 else max(0.0, 0.5 - (pct - 30) / 100)
 
 
+def _released_holdings(observed: pd.Series, trading_days: pd.DatetimeIndex) -> pd.Series:
+    """集保週檔只從資料日之後的下一個有行情日生效，保留僅辦理結算的週末。"""
+    values = observed.dropna().sort_index()
+    values = values.loc[values.index >= trading_days[0]]
+    slots = trading_days.searchsorted(values.index, side="right")
+    valid = slots < len(trading_days)
+    next_days = trading_days.take(slots[valid])
+    # 停牌太久的舊週檔不可在復牌時當作新資料。
+    timely = (next_days - values.index[valid]).days <= 14
+    aligned = pd.Series(values.to_numpy()[valid][timely], index=next_days[timely], dtype=float)
+    return aligned[~aligned.index.duplicated(keep="last")].reindex(trading_days).ffill(limit=10)
+
+
 def chips(chips_df: pd.DataFrame, prices: pd.DataFrame, cfg: dict, shares: float | None = None,
-          pledge: tuple[date, float] | None = None) -> dict[str, Indicator]:
+          pledge: tuple[date, float] | None = None,
+          pledge_history: tuple[tuple[date, float], ...] = ()) -> dict[str, Indicator]:
     keys = ("foreign_net", "trust_net", "foreign_holding_change", "margin", "major_holders", "broker_branches",
             "trust_holding", "securities_lending")
-    pledge_ind = _empty(QUARTERLY)
+    # 月報有多期資料時按出表日截取。主檔僅補入月報沒有記載的較新快照。
+    ratios = dict(pledge_history)
     if pledge and pledge[0] is not None and pledge[1] is not None:
-        idx = pd.DatetimeIndex([pd.Timestamp(pledge[0])])
-        pledge_ind = Indicator(pd.Series([pledge_value(float(pledge[1]))], index=idx), QUARTERLY,
-                               {"pct": float(pledge[1])})
+        if not ratios or pledge[0] > max(ratios):
+            ratios[pledge[0]] = float(pledge[1])
+    frequency = MONTHLY if pledge_history else QUARTERLY
+    pledge_ind = _empty(frequency)
+    if ratios:
+        dates = sorted(ratios)
+        pledge_ind = Indicator(pd.Series([pledge_value(ratios[d]) for d in dates], index=pd.DatetimeIndex(dates)),
+                               frequency, {"pct_by_date": ratios})
     if prices.empty or chips_df.empty:
         return {**{k: _empty(DAILY) for k in keys}, "pledge": pledge_ind}
     params = cfg["params"]
@@ -185,8 +234,7 @@ def chips(chips_df: pd.DataFrame, prices: pd.DataFrame, cfg: dict, shares: float
 
     holding = c["foreign_holding_pct"].ffill(limit=10)
     margin = c["margin_balance"].ffill(limit=3)
-    # 集保週檔於該週最後一個交易日盤後公布，原收盤批次未必已取得。下一個交易日才採用。
-    major = c["major_holder_pct"].shift(1).ffill(limit=10)
+    major = _released_holdings(chips_df["major_holder_pct"], prices.index)
     m = params["margin_change_days"]
     branches = c["branches"].map(lambda b: (b or {}).get("concentration") if isinstance(b, dict) else np.nan)
 
@@ -402,7 +450,7 @@ def fundamental(financials: pd.DataFrame, valuations: pd.DataFrame, as_of: date,
 def compute_all(stock: StockFrames, as_of: date, cfg: dict) -> dict[str, Indicator]:
     result: dict[str, Indicator] = {}
     result.update(technical(stock.prices, cfg, stock.benchmark))
-    result.update(chips(stock.chips, stock.prices, cfg, stock.shares, stock.pledge))
+    result.update(chips(stock.chips, stock.prices, cfg, stock.shares, stock.pledge, stock.pledge_history))
     result.update(fundamental(stock.financials, stock.valuations, as_of, cfg))
     return result
 
@@ -419,3 +467,4 @@ class StockFrames:
     benchmark: pd.Series | None = None          # 加權指數收盤（相對強弱用）
     shares: float | None = None                 # 發行股數（投信持股比用）
     pledge: tuple[date, float] | None = None    # （資料日期, 董監質押比 %）
+    pledge_history: tuple[tuple[date, float], ...] = ()  # 各月實際出表日與董監質押比 %

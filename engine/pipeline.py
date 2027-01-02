@@ -7,11 +7,14 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 from engine.config import Settings
+from engine.odd_history import fill as fill_odd_lots
+from engine.pledge_history import fill as fill_pledges
 from engine.quality import QualityReport, check_chips, check_price_jumps, check_prices
 from engine.repository import UPSERT_SPECS, Repository
 from engine.sources import archive, bulk_statements, official, statements
 from engine.sources.common import SourceError
 from engine.sources.exchanges import ExchangeClient
+from engine.status_history import sync as sync_status
 
 log = logging.getLogger(__name__)
 
@@ -111,7 +114,8 @@ def fetch_daily(
     except Exception as e:
         result.quality.warnings.append(f"借券賣出餘額抓取失敗：{e}")
 
-    # 董監質押比依交易所實際出表日更新。
+    # 上市、上櫃按各自的出表日保存月報。OpenAPI 可補上月報尚未提供的較新彙總表。
+    result.counts.update(fill_pledges(repo, exchange, trade_date, result.quality.warnings))
     try:
         ratios, as_of = exchange.pledge_ratios()
         if as_of and as_of > trade_date:
@@ -123,8 +127,9 @@ def fetch_daily(
 
     # 3. 交易狀態（處置、注意、全額交割）
     try:
-        repo.set_status_flags(exchange.status_flags(trade_date))
-        result.quality.warnings.extend(f"交易狀態部分抓取失敗：{e}" for e in exchange.last_errors)
+        with repo.conn.transaction():
+            excluded = settings.risk["liquidity"].get("exclude_status") or ()
+            result.counts.update(sync_status(repo, exchange, trade_date, result.quality.warnings, excluded=excluded))
     except Exception as e:  # 公告格式異動不影響主流程
         result.quality.warnings.append(f"處置／注意／全額交割股抓取失敗：{e}")
 
@@ -134,6 +139,9 @@ def fetch_daily(
     missing_markets = missing_market_dates(repo, ids, trade_date)
     result.counts.update(repair_recent_reports(repo, exchange, ids, trade_date, warnings, missing_markets))
     result.counts.update(refresh_chips(repo, exchange, ids, trade_date, warnings, missing_markets))
+    # 盤中零股只用於回測成交對照，來源未發布時不阻擋一般交易訊號。
+    result.counts.update(fill_odd_lots(repo, exchange, ids, trade_date - timedelta(days=10), trade_date,
+                                       warnings, limit=4))
 
     # 5. 參考價也包含績效比較基準 0050，避免分割誤算跌幅。
     result.counts["adjustments"] = refresh_adjustments(
@@ -218,8 +226,41 @@ def fill_month(repo, exchange, markets: dict[str, str], month: date, today: date
                     wanted -= rows.keys()
                 except DATA_ERRORS as exc:
                     warnings.append(f"{m} {period} 月營收第 {part+1} 表讀取失敗 {exc}")
-            if wanted:
-                warnings.append(f"{m} {period} 還有 {len(wanted)} 檔無月營收")
+        # 歷史彙總表可能漏掉已終止上市櫃的公司。限制個股查詢量，故障時停止追查。
+        pending = sorted(missing - rows.keys())
+        if len(pending) > 4:
+            offset = (today.toordinal() * 4) % len(pending)
+            pending = pending[offset:] + pending[:offset]
+        unreported = set()
+        for sid in pending[:4]:
+            try:
+                rows[sid] = statements.company_revenue(exchange, sid, month)
+            except statements.VoluntaryDisclosure:
+                continue
+            except statements.StatementUnavailable:
+                unreported.add(sid)
+            except DATA_ERRORS as exc:
+                warnings.append(f"{sid} {period} 個股月營收讀取失敗 {exc}")
+                break
+        following = (month.replace(day=1) + timedelta(days=31)).replace(day=1)
+        if unreported and statements.revenue_published_date(following.year, following.month) <= today:
+            for m in ("twse", "tpex"):
+                wanted = {s for s in unreported if markets[s] == m}
+                for part in (0, 1):
+                    if not wanted:
+                        break
+                    try:
+                        data = statements.revenue_archive(exchange, m, following, part, previous=True)
+                        rows.update({r["stock_id"]: r for r in data if r["stock_id"] in wanted
+                                     and r["period"] == period and r["published_date"] <= today})
+                        wanted -= rows.keys()
+                    except DATA_ERRORS as exc:
+                        warnings.append(f"{m} {period} 次月表讀取失敗 {exc}")
+                        break
+        for m in ("twse", "tpex"):
+            remaining = sum(markets[sid] == m for sid in missing - rows.keys())
+            if remaining:
+                warnings.append(f"{m} {period} 還有 {remaining} 檔無月營收")
     return repo.upsert("financials", rows.values(), missing_only=True)
 
 

@@ -89,6 +89,9 @@ class FakeExchange:
                 out.append({"series": "taiex", "date": d.date(), "value": 20000 * (1 + self.taiex_drift) ** i})
         return out
 
+    def conferences(self, market, month):
+        return []
+
     def ex_dividend_events(self):
         return [{"stock_id": "2303", "date": date(2026, 11, 10), "event_type": "除權息", "note": "除息"},
                 {"stock_id": "8888", "date": date(2026, 11, 10), "event_type": "除權息", "note": "除息"}]

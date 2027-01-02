@@ -110,7 +110,11 @@ export async function runtimeConfig(): Promise<{ config: RuntimeConfig; synced: 
 /** 最近一個有評分或大盤燈號的交易日。 */
 export async function latestDate(): Promise<string | null> {
   const rows = await db()`
-    SELECT max(d) AS d FROM (SELECT max(date) AS d FROM market UNION ALL SELECT max(date) FROM scores) t`;
+    SELECT max(d) AS d FROM (
+      SELECT max(date) AS d FROM market m WHERE EXISTS (SELECT 1 FROM daily_prices p WHERE p.date=m.date AND p.close>0)
+      UNION ALL
+      SELECT max(date) FROM scores s WHERE EXISTS (SELECT 1 FROM daily_prices p WHERE p.date=s.date AND p.close>0)
+    ) t`;
   return rows[0]?.d ?? null;
 }
 
@@ -174,13 +178,25 @@ export async function signalsOn(date: string, side: "buy" | "sell"): Promise<Sig
   return (await db()`
     SELECT stock_id, date, horizon, side, triggers, entry_low, entry_high, stop_loss, take_profit, suggested_lots,
            reason, detail
-    FROM signals WHERE date = ${date} AND side = ${side}
+    FROM eligible_signals WHERE date = ${date} AND side = ${side}
     ORDER BY horizon DESC, (detail->'score'->>'total')::numeric DESC NULLS LAST, stock_id`) as unknown as Signal[];
+}
+
+export async function signalCorrections(date: string) {
+  const rows = await db()`
+    SELECT s.stock_id, t.name, count(DISTINCT s.horizon)::int AS withdrawn,
+      array_agg(DISTINCT CASE r.kind WHEN 'attention' THEN '注意股'
+        WHEN 'disposition' THEN '處置股' ELSE '全額交割股' END) AS reasons
+    FROM signals s JOIN entry_restrictions r ON r.date=s.date AND r.stock_id=s.stock_id
+    JOIN stocks t ON t.stock_id=s.stock_id
+    WHERE s.date=${date} AND s.side='buy'
+    GROUP BY s.stock_id, t.name ORDER BY s.stock_id`;
+  return rows as unknown as { stock_id: string; name: string; withdrawn: number; reasons: string[] }[];
 }
 
 export async function latestJob(job: string, date: string) {
   const rows = await db()`
-    SELECT status, detail, started_at, finished_at FROM job_logs WHERE job = ${job} AND run_date = ${date}
+    SELECT status, detail, started_at, finished_at FROM verified_jobs WHERE job = ${job} AND run_date = ${date}
     ORDER BY started_at DESC, log_id DESC LIMIT 1`;
   return rows[0] as { status: string; detail: Record<string, any>; started_at: Date; finished_at: Date | null } | undefined; // eslint-disable-line @typescript-eslint/no-explicit-any
 }
@@ -195,8 +211,8 @@ export async function latestJobAny(job: string) {
 export async function flagsOn(date: string, ids?: string[]) {
   const sql = db();
   const rows = ids
-    ? await sql`SELECT stock_id, filter, kind, reason, detail FROM screen_flags WHERE date = ${date} AND stock_id = ANY(${ids})`
-    : await sql`SELECT stock_id, filter, kind, reason, detail FROM screen_flags WHERE date = ${date}`;
+    ? await sql`SELECT stock_id, filter, kind, reason, detail FROM verified_screen_flags WHERE date = ${date} AND stock_id = ANY(${ids})`
+    : await sql`SELECT stock_id, filter, kind, reason, detail FROM verified_screen_flags WHERE date = ${date}`;
   const out: Record<string, { filter: string; kind: string; reason: string; detail: any }[]> = {}; // eslint-disable-line @typescript-eslint/no-explicit-any
   for (const r of rows) (out[r.stock_id] ??= []).push({ filter: r.filter, kind: r.kind, reason: r.reason, detail: r.detail });
   return out;
@@ -223,9 +239,10 @@ export async function scoresOn(date: string, ids?: string[]): Promise<ScoreRow[]
   const sql = db();
   return (ids
     ? await sql`SELECT stock_id, horizon, total, fundamental, technical, chips, status, breakdown FROM scores
-                WHERE date = ${date} AND stock_id = ANY(${ids})`
+                WHERE date = ${date} AND stock_id = ANY(${ids})
+                  AND EXISTS (SELECT 1 FROM daily_prices p WHERE p.date=${date} AND p.close>0)`
     : await sql`SELECT stock_id, horizon, total, fundamental, technical, chips, status, breakdown FROM scores
-                WHERE date = ${date}`) as unknown as ScoreRow[];
+                WHERE date = ${date} AND EXISTS (SELECT 1 FROM daily_prices p WHERE p.date=${date} AND p.close>0)`) as unknown as ScoreRow[];
 }
 
 export async function holdingsDetail(date: string) {
@@ -253,13 +270,14 @@ export async function stockSignals(id: string, limit = 60) {
   return (await db()`
     SELECT stock_id, date, horizon, side, triggers, entry_low, entry_high, stop_loss, take_profit, suggested_lots,
            reason, detail
-    FROM signals WHERE stock_id = ${id} ORDER BY date DESC LIMIT ${limit}`) as unknown as Signal[];
+    FROM eligible_signals WHERE stock_id = ${id} ORDER BY date DESC LIMIT ${limit}`) as unknown as Signal[];
 }
 
 export async function latestScores(id: string) {
   return (await db()`
     SELECT DISTINCT ON (horizon) date, stock_id, horizon, total, fundamental, technical, chips, status, breakdown
-    FROM scores WHERE stock_id = ${id} ORDER BY horizon, date DESC`) as unknown as (ScoreRow & { date: string })[];
+    FROM scores s WHERE stock_id = ${id} AND EXISTS (SELECT 1 FROM daily_prices p WHERE p.date=s.date AND p.close>0)
+    ORDER BY horizon, date DESC`) as unknown as (ScoreRow & { date: string })[];
 }
 
 export async function stockNews(id: string, limit = 30) {
@@ -333,7 +351,8 @@ export async function watchlistDetail(): Promise<WatchItem[]> {
         max(total) FILTER (WHERE horizon = 'short') AS short,
         max(total) FILTER (WHERE horizon = 'long') AS long,
         min(status) AS score_status
-      FROM scores WHERE date = (SELECT max(date) FROM scores) AND stock_id IN (SELECT stock_id FROM w)
+      FROM scores WHERE date = (SELECT max(date) FROM scores s WHERE EXISTS
+        (SELECT 1 FROM daily_prices p WHERE p.date=s.date AND p.close>0)) AND stock_id IN (SELECT stock_id FROM w)
       GROUP BY stock_id)
     SELECT w.stock_id, s.name, s.industry, s.market, s.status,
       last.date AS price_date, last.close, prev.close AS prev_close,
@@ -408,17 +427,26 @@ export async function sourceCoverage() {
       (SELECT max(date) FROM daily_prices WHERE date <= ${today}::date),
       (SELECT max(date) FROM market_series WHERE series = 'taiex' AND date <= ${today}::date)
     ) AS day),
+    pledged AS (
+      SELECT s.stock_id, s.market, s.pledge_date AS day,
+             (SELECT max(h.period) FROM pledge_history h
+              WHERE h.stock_id=s.stock_id AND h.published_date=s.pledge_date) AS report_month
+      FROM stocks s JOIN tracked USING (stock_id)
+      WHERE s.pledge_ratio BETWEEN 0 AND 100 AND s.pledge_date <= ${today}::date),
     periods AS (SELECT ${revenue}::text AS month, ${quarter}::text AS quarter,
       (SELECT max(h.date) FROM chips h JOIN tracked USING (stock_id)
        WHERE h.major_holder_pct BETWEEN 0 AND 100 AND h.date <= ${today}::date) AS holder_day,
-      (SELECT max(s.pledge_date) FROM stocks s JOIN tracked USING (stock_id)
-       WHERE s.pledge_ratio BETWEEN 0 AND 100 AND s.pledge_date <= ${today}::date) AS pledge_day)
+      (SELECT max(day) FROM pledged) AS pledge_day,
+      (SELECT max(report_month) FROM pledged WHERE day=(SELECT max(day) FROM pledged)) AS pledge_month)
     SELECT latest.day, periods.month, periods.quarter, count(t.stock_id)::int AS total,
-           periods.holder_day, periods.pledge_day,
+           periods.holder_day, periods.pledge_day, to_char(periods.pledge_month,'YYYY-MM') AS pledge_month,
            count(*) FILTER (WHERE h.major_holder_pct BETWEEN 0 AND 100)::int AS holders,
-           count(*) FILTER (WHERE s.pledge_ratio BETWEEN 0 AND 100)::int AS pledges,
+           count(s.stock_id)::int AS pledges,
+           max(s.day) FILTER (WHERE s.market='twse') AS pledge_twse,
+           max(s.day) FILTER (WHERE s.market='tpex') AS pledge_tpex,
            count(*) FILTER (WHERE p.low > 0 AND p.open BETWEEN p.low AND p.high AND p.close BETWEEN p.low AND p.high
              AND p.volume > 0 AND p.turnover > 0)::int AS prices,
+           count(o.stock_id)::int AS odd_lots,
            count(*) FILTER (WHERE v.pb IS NOT NULL AND v.dividend_yield IS NOT NULL)::int AS valuations,
            count(*) FILTER (WHERE c.foreign_net IS NOT NULL AND c.trust_net IS NOT NULL
              AND c.dealer_net IS NOT NULL)::int AS institutional,
@@ -428,40 +456,54 @@ export async function sourceCoverage() {
            count(m.metrics->>'revenue')::int AS revenue,
            count(q.stock_id) FILTER (WHERE q.metrics->>'EPS' IS NOT NULL AND q.metrics->>'TotalAssets' IS NOT NULL
              AND COALESCE(q.metrics->>'IncomeAfterTaxes',q.metrics->>'IncomeAfterTax') IS NOT NULL)::int AS reports,
+           (SELECT jsonb_build_object('companies', count(DISTINCT e.stock_id), 'next', min(e.date),
+                      'through', ${today}::date + 20)
+            FROM events e JOIN tracked USING (stock_id)
+            WHERE e.event_type='法說會' AND e.source IN ('mops_conference_twse','mops_conference_tpex')
+              AND e.date BETWEEN ${today}::date AND ${today}::date + 20) AS conferences,
            (SELECT jsonb_object_agg(series, last_day) FROM
              (SELECT series, max(date) AS last_day FROM market_series
               WHERE series IN ('sox','tsm_adr','usd_twd','foreign_tx_oi','etf_0050','taiex')
                 AND date <= ${today}::date GROUP BY series) y) AS series
     FROM latest CROSS JOIN periods LEFT JOIN tracked t ON true
     LEFT JOIN daily_prices p ON p.stock_id=t.stock_id AND p.date=latest.day
+    LEFT JOIN odd_lot_prices o ON o.stock_id=t.stock_id AND o.date=latest.day
     LEFT JOIN valuations v ON v.stock_id=t.stock_id AND v.date=latest.day
     LEFT JOIN chips c ON c.stock_id=t.stock_id AND c.date=latest.day
     LEFT JOIN chips h ON h.stock_id=t.stock_id AND h.date=periods.holder_day
-    LEFT JOIN stocks s ON s.stock_id=t.stock_id AND s.pledge_date=periods.pledge_day
+    LEFT JOIN pledged s ON s.stock_id=t.stock_id
+      AND (s.day=periods.pledge_day OR s.report_month=periods.pledge_month)
     LEFT JOIN financials m ON m.stock_id=t.stock_id AND m.period_type='month' AND m.period=periods.month
       AND m.published_date <= ${today}::date
     LEFT JOIN financials q ON q.stock_id=t.stock_id AND q.period_type='quarter' AND q.period=periods.quarter
       AND q.published_date <= ${today}::date
-    GROUP BY latest.day, periods.month, periods.quarter, periods.holder_day, periods.pledge_day`;
+    GROUP BY latest.day, periods.month, periods.quarter, periods.holder_day, periods.pledge_day, periods.pledge_month`;
   const stocks = [
-    ["收盤行情", "prices"], ["估值", "valuations"], ["三大法人", "institutional"],
+    ["收盤行情", "prices"], ["盤中零股日報", "odd_lots"], ["估值", "valuations"], ["三大法人", "institutional"],
     ["外資持股", "holding"], ["融資融券", "margin"], ["借券賣出", "sbl"],
     ["月營收", "revenue"], ["季報 EPS、資產與淨利", "reports"],
   ].map(([name, key]) => ({
     name, period: (key === "revenue" ? row.month : key === "reports" ? row.quarter : row.day) as string | null,
     available: Number(row[key]), total: Number(row.total),
   }));
-  // 週檔和出表日期不固定的資料另列。涵蓋率只描述該期，不能代表行情已更新。
+  // 董監質押按資料月份合計，上市與上櫃可能在不同日期出表。
+  const pledge = {
+    month: row.pledge_month as string | null,
+    twse: row.pledge_twse as string | null,
+    tpex: row.pledge_tpex as string | null,
+  };
   const ownership = [
     ["集保大戶持股", "holders", "holder_day"], ["董監質押比", "pledges", "pledge_day"],
   ].map(([name, key, day]) => ({
-    name, period: row[day] as string | null, available: Number(row[key]), total: Number(row.total),
+    name, period: (key === "pledges" ? pledge.month ?? row[day] : row[day]) as string | null,
+    available: Number(row[key]), total: Number(row.total),
   }));
   const markets = [
     ["加權指數", "taiex", "證交所"], ["0050", "etf_0050", "證交所"], ["外資台指期淨未平倉", "foreign_tx_oi", "期交所"],
     ["美元即期中價", "usd_twd", "臺灣銀行"], ["費城半導體指數", "sox", "Nasdaq"], ["台積電 ADR", "tsm_adr", "Nasdaq"],
   ].map(([name, key, primary]) => ({ name, primary, date: (row.series?.[key] ?? null) as string | null }));
-  return { stocks, ownership, markets };
+  const conferences = row.conferences as { companies: number; next: string | null; through: string };
+  return { stocks, ownership, pledge, markets, conferences };
 }
 
 export async function lastHeartbeat(job: string) {
@@ -577,7 +619,7 @@ function missingTable(e: unknown): boolean {
 export async function dailySummary(date: string): Promise<DailySummary | null> {
   try {
     const rows = await db()`
-      SELECT date, facts, reasons, plan, narrative, generated_by, updated_at FROM daily_summaries WHERE date = ${date}`;
+      SELECT date, facts, reasons, plan, narrative, generated_by, updated_at FROM verified_daily_summaries WHERE date = ${date}`;
     return rows.length ? (rows[0] as unknown as DailySummary) : null;
   } catch (e) {
     if (missingTable(e)) return null;

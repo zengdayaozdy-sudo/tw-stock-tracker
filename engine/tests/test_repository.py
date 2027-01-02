@@ -93,8 +93,9 @@ class FakeExchange:
 
     last_errors: list = []
 
-    def status_flags(self, d=None):
-        return {"2317": {"attention"}}
+    def restrictions(self, market, kind, start, end):
+        from engine.sources.restrictions import Notice
+        return [Notice("2317", end, end, end)] if (market, kind) == ("twse", "attention") else []
 
 
     def month_revenue(self):
@@ -102,6 +103,13 @@ class FakeExchange:
 
     def securities_lending(self, day):
         return [{"stock_id": "2330", "date": day, "sbl_balance": 100}]
+
+    def pledge_month(self, market, month):
+        return ({"2330": 4.5} if market == "twse" else {}), date(2026, 10, 19)
+
+    def odd_lots(self, market, day):
+        return [dict(stock_id="2330", date=day, open=100, high=101, low=99, close=100,
+                     volume=10, turnover=1000, trades=1)]
 
     def raw(self, market, key, **kw):
         return {"stat": "OK", "date": "20261109", "fields": ["證券代號", "全體外資及陸資持股比率"],
@@ -121,6 +129,10 @@ def test_fetch_daily_free_mode(conn):
     assert repo.latest_period("2330", "month") == "2026-10"
     assert repo.latest_period("2317", "month") is None
     assert result.counts["shareholding"] == 1
+    assert result.counts["odd_lots"] == 1
+    assert result.counts["pledge_history"] == 0
+    assert conn.execute("SELECT period,published_date,ratio FROM pledge_history WHERE stock_id='2330'").fetchone() == (
+        date(2026, 9, 1), date(2026, 10, 19), 4.5)
     with conn.cursor() as cur:
         cur.execute("SELECT status FROM stocks WHERE stock_id='2317'")
         assert cur.fetchone()[0] == ["attention"]

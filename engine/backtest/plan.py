@@ -62,7 +62,7 @@ class CachedIndicators:
         self.bases: dict[str, tuple[Indicator, Indicator]] = {}
         for sid, f in frames.items():
             ind = technical(f.prices, cfg, f.benchmark)
-            ind.update(chips(f.chips, f.prices, cfg, f.shares, f.pledge))
+            ind.update(chips(f.chips, f.prices, cfg, f.shares, f.pledge, f.pledge_history))
             self.daily[sid] = ind
             self.releases[sid] = (sorted(set(pd.to_datetime(f.financials["published_date"]).dropna().dt.date))
                                   if not f.financials.empty else [])

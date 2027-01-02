@@ -19,6 +19,7 @@ from typing import Any
 import backtrader as bt
 import pandas as pd
 
+from engine.backtest.odd_lots import OddLotBroker, OddQuotes
 from engine.backtest.plan import DayPlan
 from engine.portfolio.monitor import check_holding, effective_stop
 from engine.signals.levels import round_tick
@@ -275,10 +276,13 @@ class PlanStrategy(bt.Strategy):
 
 
 def simulate(plans: dict[date, DayPlan], prices: dict[str, pd.DataFrame], calendar: pd.DatetimeIndex,
-             settings, groups_of: dict[str, list[str]], names: dict[str, str] | None = None) -> dict[str, Any]:
+             settings, groups_of: dict[str, list[str]], names: dict[str, str] | None = None, *,
+             odd_quotes: OddQuotes | None = None) -> dict[str, Any]:
     bt_cfg = settings.backtest
     risk = settings.risk
     cerebro = bt.Cerebro(stdstats=False)
+    if odd_quotes is not None:
+        cerebro.setbroker(OddLotBroker(quotes=odd_quotes, lot_size=risk["position"]["lot_size"]))
     cerebro.broker.setcash(float(bt_cfg["initial_capital"]))
     cerebro.broker.set_filler(_fill_on_trading_day)
     costs = risk["costs"]
@@ -300,6 +304,9 @@ def simulate(plans: dict[date, DayPlan], prices: dict[str, pd.DataFrame], calend
                         international=settings.scoring.get("finnhub"),
                         allow_odd=bt_cfg.get("allow_odd_lots", True), closes=closes, names=names or {})
     strat = cerebro.run(runonce=False)[0]
-    return {"equity": strat.equity, "exposure": strat.exposure, "trades": strat.trades,
-            "open_positions": strat.open_positions,
-            "skipped": strat.skipped, "anomalies": strat.anomalies, "final_value": cerebro.broker.getvalue()}
+    result = {"equity": strat.equity, "exposure": strat.exposure, "trades": strat.trades,
+              "open_positions": strat.open_positions,
+              "skipped": strat.skipped, "anomalies": strat.anomalies, "final_value": cerebro.broker.getvalue()}
+    if odd_quotes is not None:
+        result["odd_lots"] = dict(cerebro.broker.odd_stats)
+    return result

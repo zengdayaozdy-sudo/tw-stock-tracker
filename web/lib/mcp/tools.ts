@@ -124,7 +124,7 @@ export function registerTools(server: McpServer) {
     async ({ date }) => {
       const d = await resolveDate(date);
       if (!d) return errorText(NO_DATA);
-      const [mk, buys, sells, holdings, fetchJob, signalJob, notifyJob, heartbeat] = await Promise.all([
+      const [mk, buys, sells, holdings, fetchJob, signalJob, notifyJob, heartbeat, corrections] = await Promise.all([
         q.market(d),
         q.signalsOn(d, "buy"),
         q.signalsOn(d, "sell"),
@@ -133,6 +133,7 @@ export function registerTools(server: McpServer) {
         q.latestJob("signals", d),
         q.latestJob("notify", d),
         q.lastHeartbeat("monitor_heartbeat"),
+        q.signalCorrections(d),
       ]);
       return json({
         date: d,
@@ -151,6 +152,7 @@ export function registerTools(server: McpServer) {
           .filter((g) => g.rank)
           .map(({ members: _members, ...g }) => g),
         buy_signals: await withNames(plain(buys)),
+        withdrawn_buy_signals: corrections,
         sell_alerts: await withNames(plain(sells)),
         blocked_by_filters: signalJob?.detail?.blocked ?? [],
         setup_watch: signalJob?.detail?.setups ?? [],
@@ -293,11 +295,13 @@ export function registerTools(server: McpServer) {
     async ({ date, side }) => {
       const d = await resolveDate(date);
       if (!d) return errorText(NO_DATA);
-      const [buys, sells] = await Promise.all([
+      const [buys, sells, corrections] = await Promise.all([
         side === "sell" ? [] : q.signalsOn(d, "buy"),
         side === "buy" ? [] : q.signalsOn(d, "sell"),
+        side === "sell" ? [] : q.signalCorrections(d),
       ]);
-      return json({ date: d, buy: await withNames(plain(buys)), sell: await withNames(plain(sells)) });
+      return json({ date: d, buy: await withNames(plain(buys)), sell: await withNames(plain(sells)),
+        withdrawn_buy_signals: corrections });
     },
   );
 

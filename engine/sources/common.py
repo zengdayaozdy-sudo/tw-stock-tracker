@@ -140,6 +140,16 @@ class HttpClient:
         """POST JSON 並解析 JSON 回應（公開資訊觀測站新版 API）。"""
         return self._get(url, None, lambda r: r.json(), payload=payload)
 
+    def post_form(self, url: str, fields: dict[str, str]) -> str:
+        """查詢公開表單。資料源拒絕或限流時交由下次更新再試。"""
+        self._throttle(urlsplit(url).hostname)
+        try:
+            resp = self.client.post(url, data=fields)
+            resp.raise_for_status()
+            return resp.text
+        except httpx.HTTPError as exc:
+            raise SourceError(f"公開表單請求失敗 {exc}") from exc
+
     def _get(self, url: str, params: dict[str, Any] | None, parse: Callable[[httpx.Response], Any],
              payload: dict[str, Any] | None = None) -> Any:
         last_error: Exception | None = None

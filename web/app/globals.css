@@ -131,7 +131,7 @@ a:hover { text-decoration: underline; }
   .logout .icon { width: 20px; height: 20px; }
   .shell { padding: 4px 16px calc(92px + env(safe-area-inset-bottom)); }
   .tabbar {
-    display: grid; grid-template-columns: repeat(6, 1fr);
+    display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
     padding: 8px 6px calc(8px + env(safe-area-inset-bottom));
     background: color-mix(in srgb, var(--panel) 90%, transparent);
@@ -145,7 +145,7 @@ a:hover { text-decoration: underline; }
     transition: color 0.25s var(--ease);
   }
   .tabbar a:hover { text-decoration: none; }
-  .tab-icon { display: grid; place-items: center; width: 54px; height: 30px; border-radius: 15px; transition: transform 0.3s var(--spring); }
+  .tab-icon { display: grid; place-items: center; width: min(54px, 100%); height: 30px; border-radius: 15px; transition: transform 0.3s var(--spring); }
   .tab-icon .icon { width: 22px; height: 22px; stroke-width: 1.7; }
   .tabbar a:active .tab-icon { transform: scale(0.92); }
   .tabbar a.active { color: var(--accent); font-weight: 600; }
@@ -154,7 +154,7 @@ a:hover { text-decoration: underline; }
     transition: transform 0.42s var(--ease);
   }
   .tab-ind::before {
-    content: ""; position: absolute; left: 50%; top: 0; width: 54px; height: 30px; margin-left: -27px;
+    content: ""; position: absolute; left: 50%; top: 0; width: min(54px, 100%); height: 30px; transform: translateX(-50%);
     border-radius: 15px; background: var(--accent-soft);
   }
 }
@@ -314,6 +314,8 @@ button.link:hover { color: var(--up); filter: none; }
   -webkit-mask: var(--i-alert) center / contain no-repeat; mask: var(--i-alert) center / contain no-repeat;
 }
 .notice.error { background: var(--block-bg); color: var(--up); }
+.signal-corrections { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; min-width: 0; }
+.signal-corrections > span { overflow-wrap: anywhere; }
 .notice.ok { background: var(--ok-bg); color: var(--down); }
 .notice.ok::before { -webkit-mask-image: var(--i-check); mask-image: var(--i-check); }
 :root {

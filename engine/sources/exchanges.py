@@ -19,6 +19,7 @@ import yaml
 from engine.config import CONFIG_DIR, TZ, Settings
 from engine.sources.common import HttpClient, SourceError, parse_tw_date, pick, to_int, to_number
 from engine.sources.daily_csv import TWSE_REPORTS, request_daily
+from engine.sources.restrictions import Notice, fetch_restrictions
 
 
 def _rows(payload: Any) -> list[dict]:
@@ -147,6 +148,7 @@ class ExchangeClient:
     http: HttpClient
     _openapi_date: date | None = field(default=None, init=False, repr=False)
     last_errors: list[str] = field(default_factory=list)
+    confirmed_status: set[tuple[str, str]] = field(default_factory=set, init=False)
 
     def _url(self, market: str, key: str, **fmt: str) -> str:
         url = self.settings.sources[market]["endpoints"][key]
@@ -222,6 +224,13 @@ class ExchangeClient:
             return rows, []
 
     # ---------- 每日行情 ----------
+    def restrictions(self, market: str, kind: str, start: date, end: date) -> list[Notice]:
+        return fetch_restrictions(self, market, kind, start, end)
+
+    def odd_lots(self, market: str, day: date) -> list[dict]:
+        from engine.sources.odd_lots import daily_odd_lots
+        return daily_odd_lots(self, market, day)
+
     def daily_prices(self, trade_date: date) -> list[dict]:
         out: list[dict] = []
         site = self._twse_site("daily_all_site", trade_date, table_title="每日收盤行情")
@@ -510,6 +519,11 @@ class ExchangeClient:
         return rows
 
     # ---------- 董監質押比 ----------
+    def pledge_month(self, market: str, month: date) -> tuple[dict[str, float], date]:
+        from engine.sources.pledges import pledge_month
+
+        return pledge_month(self, market, month)
+
     def pledge_ratios(self) -> tuple[dict[str, float], date]:
         """董監質權設定占持有股數彙總表：每列是一個級距，公司名稱欄是「代號 名稱 比例」多行文字。"""
         ratios: dict[str, float] = {}
@@ -556,63 +570,53 @@ class ExchangeClient:
                 )
         return out
 
-    def status_flags(self, trade_date: date | None = None) -> dict[str, set[str]]:
-        """回傳 {stock_id: {'disposition', 'attention', 'full_delivery'}}。
-
-        處置股只計入處置期間涵蓋 trade_date 者；任一來源失敗不影響其他來源。
-        """
+    def status_flags(self, trade_date: date | None = None, *,
+                     only: set[tuple[str, str]] | None = None) -> dict[str, set[str]]:
+        """各市場的三份公告獨立驗證。整份檢查成功才可以移除舊標記。"""
         flags: dict[str, set[str]] = {}
-        errors: list[str] = []
-
-        def add(code: Any, flag: str) -> None:
-            code = str(code or "").strip()
-            if _is_common_stock(code):
-                flags.setdefault(code, set()).add(flag)
-
-        def safe(label: str, fn) -> None:
-            try:
-                fn()
-            except Exception as e:  # 單一公告格式異動不影響其他來源
-                errors.append(f"{label}：{e}")
-
-        def twse_disposition() -> None:
-            for r in _rows(self.raw("twse", "disposition")):
-                if _in_period(pick(r, "DispositionPeriod", "處置期間"), trade_date):
-                    add(pick(r, "Code", "證券代號"), "disposition")
-
-        def twse_attention() -> None:
-            for r in _rows(self.raw("twse", "attention")):
-                add(pick(r, "Code", "證券代號"), "attention")
-
-        def twse_full() -> None:
-            for r in _rows(self.raw("twse", "full_delivery")):
-                add(pick(r, "Code", "證券代號"), "full_delivery")
-
-        def tpex_disposition() -> None:
-            for r in _rows(self.raw("tpex", "disposition")):
-                if _in_period(pick(r, "DispositionPeriod"), trade_date):
-                    add(pick(r, "SecuritiesCompanyCode", "Code"), "disposition")
-
-        def tpex_attention() -> None:
-            for r in _rows(self.raw("tpex", "attention")):
-                add(pick(r, "SecuritiesCompanyCode", "Code"), "attention")
-
-        def tpex_mode() -> None:
-            for r in _rows(self.raw("tpex", "trading_mode")):
-                r = _strip_keys(r)
-                if _is_yes(r.get("AlteredTrading")):
-                    add(pick(r, "SecuritiesCompanyCode", "Code"), "full_delivery")
-
-        safe("上市處置股", twse_disposition)
-        safe("上市注意股", twse_attention)
-        safe("上市全額交割股", twse_full)
-        safe("上櫃處置股", tpex_disposition)
-        safe("上櫃注意股", tpex_attention)
-        safe("上櫃全額交割股", tpex_mode)
-        if errors and not flags:
-            raise SourceError("；".join(errors))
-        self.last_errors = errors
+        self.confirmed_status = set()
+        self.last_errors = []
+        for market, title in (("twse", "上市"), ("tpex", "上櫃")):
+            for kind, name in (("disposition", "處置股"), ("attention", "注意股"), ("full_delivery", "全額交割股")):
+                if only is not None and (market, kind) not in only:
+                    continue
+                try:
+                    matches = self._current_status(market, kind, trade_date)
+                except (SourceError, AttributeError, ValueError, KeyError, IndexError, TypeError) as exc:
+                    self.last_errors.append(f"{title}{name}：{exc}")
+                    continue
+                self.confirmed_status.add((market, kind))
+                for code in matches:
+                    flags.setdefault(code, set()).add(kind)
+        if self.last_errors and not self.confirmed_status:
+            raise SourceError("；".join(self.last_errors))
         return flags
+
+    def _current_status(self, market: str, kind: str, trade_date: date | None) -> set[str]:
+        mode = market == "tpex" and kind == "full_delivery"
+        rows = _rows(self.raw(market, "trading_mode" if mode else kind))
+        if not rows:
+            raise SourceError("缺少有效公告")
+        matches = set()
+        for raw in rows:
+            row = _strip_keys(raw)
+            code = str(pick(row, "SecuritiesCompanyCode", "Code", "證券代號") or "").strip()
+            if not code:
+                raise SourceError("公告缺證券代號")
+            if mode:
+                if "AlteredTrading" not in row:
+                    raise SourceError("缺少變更交易欄位")
+                if not _is_yes(row["AlteredTrading"]):
+                    continue
+            if kind == "disposition":
+                period = pick(row, "DispositionPeriod", "處置期間")
+                if not period:
+                    raise SourceError("缺少處置期間")
+                if not _in_period(period, trade_date):
+                    continue
+            if _is_common_stock(code):
+                matches.add(code)
+        return matches
 
     # ---------- 第 4 階段：重大訊息、事件、休市日 ----------
     def announcements(self) -> list[dict]:
@@ -678,6 +682,13 @@ class ExchangeClient:
             return None
         text = rows[0][titles.index("說明")]
         return str(text).strip()[:4000] or None
+
+    def conferences(self, market: str, month: date) -> list[dict]:
+        from engine.sources.conferences import conference_form, parse_conferences
+
+        url = self.settings.sources["mops"]["conferences"]
+        html = self.http.post_form(url, conference_form(market, month))
+        return parse_conferences(html, market, month)
 
     def ex_dividend_events(self) -> list[dict]:
         out: list[dict] = []

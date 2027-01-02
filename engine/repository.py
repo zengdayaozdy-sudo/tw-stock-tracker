@@ -80,8 +80,12 @@ class Repository:
             f"ON CONFLICT ({', '.join(keys)}) DO UPDATE SET "
             + updates
         )
+        if table == "events":
+            sql += " WHERE events.source <> 'manual' OR EXCLUDED.source = 'manual'"
         with self.conn.cursor() as cur:
             cur.executemany(sql, [tuple(_adapt(r.get(c)) for c in all_cols) for r in rows])
+            if table == "events":
+                return cur.rowcount
         return len(rows)
 
     def upsert_chips(self, rows: Iterable[dict], *, missing_only: bool = False) -> int:
@@ -130,11 +134,25 @@ class Repository:
             )
             return cur.rowcount
 
-    def set_status_flags(self, flags: dict[str, set[str]]) -> None:
+    def set_status_flags(self, flags: dict[str, set[str]], *,
+                         confirmed: set[tuple[str, str]] | None = None) -> None:
+        """只換掉確認成功的市場與類別，避免單一來源故障時清除其他警示。"""
+        changes = []
         with self.conn.cursor() as cur:
-            cur.execute("UPDATE stocks SET status = '{}' WHERE status <> '{}'")
-            for stock_id, f in flags.items():
-                cur.execute("UPDATE stocks SET status = %s WHERE stock_id = %s", (sorted(f), stock_id))
+            for market in ("twse", "tpex"):
+                kinds = ({"disposition", "attention", "full_delivery"} if confirmed is None
+                         else {kind for m, kind in confirmed if m == market})
+                if not kinds:
+                    continue
+                cur.execute("SELECT stock_id,status FROM stocks WHERE market=%s "
+                            "AND (status && %s::text[] OR stock_id=ANY(%s)) ORDER BY stock_id FOR UPDATE",
+                            (market, sorted(kinds), list(flags)))
+                for sid, previous in cur:
+                    updated = sorted((set(previous) - kinds) | (flags.get(sid, set()) & kinds))
+                    if updated != previous:
+                        changes.append((updated, sid))
+            if changes:
+                cur.executemany("UPDATE stocks SET status=%s WHERE stock_id=%s", changes)
 
     # ---------- 讀取 ----------
     def watchlist(self) -> list[str]:
@@ -205,7 +223,7 @@ class Repository:
     def flags(self, on_date: date) -> dict[str, list[dict]]:
         with self.conn.cursor() as cur:
             cur.execute(
-                "SELECT stock_id, filter, kind, reason, detail FROM screen_flags WHERE date = %s "
+                "SELECT stock_id, filter, kind, reason, detail FROM verified_screen_flags WHERE date = %s "
                 "ORDER BY stock_id, filter, reason",
                 (on_date,),
             )
@@ -292,6 +310,36 @@ class Repository:
                     "judged_by", "scope", "topic")
             return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
 
+    def sync_conferences(self, market: str, month: date, rows: list[dict], today: date) -> tuple[int, int]:
+        """只同步已核對的一個市場與月份。改期或撤回只清理此來源尚未舉行的場次。"""
+        if (market not in ("twse", "tpex") or month.day != 1
+                or any(r["date"].replace(day=1) != month or r["event_type"] != "法說會" for r in rows)):
+            raise ValueError("法說會同步範圍不符")
+        if not rows:
+            return 0, 0
+        source = f"mops_conference_{market}"
+        with self.conn.cursor() as cur:
+            cur.execute("""
+                WITH announced AS (
+                    SELECT f.* FROM jsonb_to_recordset(%s::jsonb) AS f(stock_id text, date date, note text)
+                    JOIN stocks s ON s.stock_id=f.stock_id AND s.market=%s
+                ), saved AS (
+                    INSERT INTO events(stock_id, date, event_type, note, source)
+                    SELECT stock_id, date, '法說會', note, %s FROM announced
+                    ON CONFLICT(stock_id,date,event_type) DO UPDATE SET note=EXCLUDED.note
+                    WHERE events.source=EXCLUDED.source AND events.note IS DISTINCT FROM EXCLUDED.note
+                    RETURNING 1
+                ), withdrawn AS (
+                    DELETE FROM events e WHERE e.source=%s AND e.event_type='法說會'
+                    AND e.date >= GREATEST(%s::date,%s::date) AND e.date < %s::date + interval '1 month'
+                    AND EXISTS (SELECT 1 FROM announced)
+                    AND NOT EXISTS (SELECT 1 FROM announced a WHERE a.stock_id=e.stock_id AND a.date=e.date)
+                    RETURNING 1
+                )
+                SELECT (SELECT count(*) FROM saved), (SELECT count(*) FROM withdrawn)""",
+                (json.dumps(rows, default=str, ensure_ascii=False), market, source, source, today, month, month))
+            return cur.fetchone()
+
     def events_between(self, ids: list[str], start: date, end: date) -> list[dict]:
         with self.conn.cursor() as cur:
             cur.execute(
@@ -301,7 +349,13 @@ class Repository:
             )
             return [dict(zip(("stock_id", "date", "event_type", "note"), r, strict=True)) for r in cur.fetchall()]
 
-    def stock_status(self, ids: list[str]) -> dict[str, list[str]]:
+    def stock_status(self, ids: list[str], as_of: date | None = None) -> dict[str, list[str]]:
+        if as_of is not None:
+            from engine.status_history import SOURCES, day_flags, load
+            data = load(self.conn, as_of, as_of)
+            if len(data) == len(SOURCES):
+                flags = day_flags(data, as_of)
+                return {sid: sorted(flags.get(sid, ())) for sid in ids}
         with self.conn.cursor() as cur:
             cur.execute("SELECT stock_id, status FROM stocks WHERE stock_id = ANY(%s)", (ids,))
             return {s: list(st or []) for s, st in cur.fetchall()}
@@ -351,7 +405,7 @@ class Repository:
     def latest_job(self, job: str, run_date: date) -> tuple[str, dict] | None:
         with self.conn.cursor() as cur:
             cur.execute(
-                "SELECT status, detail FROM job_logs WHERE job = %s AND run_date = %s "
+                "SELECT status, detail FROM verified_jobs WHERE job = %s AND run_date = %s "
                 "ORDER BY started_at DESC, log_id DESC LIMIT 1",
                 (job, run_date),
             )
@@ -461,7 +515,7 @@ class Repository:
                 "suggested_lots", "reason", "detail")
         with self.conn.cursor() as cur:
             cur.execute(
-                f"SELECT {', '.join(cols)} FROM signals WHERE date = %s AND side = %s "
+                f"SELECT {', '.join(cols)} FROM eligible_signals WHERE date = %s AND side = %s "
                 "ORDER BY horizon DESC, (detail->'score'->>'total')::numeric DESC NULLS LAST, stock_id",
                 (on_date, side),
             )
@@ -631,7 +685,8 @@ class Repository:
                 "suggested_lots", "reason")
         with self.conn.cursor() as cur:
             cur.execute(
-                f"SELECT {', '.join(cols)} FROM signals WHERE stock_id = %s AND side = %s AND date BETWEEN %s AND %s "
+                f"SELECT {', '.join(cols)} FROM eligible_signals WHERE stock_id = %s AND side = %s "
+                "AND date BETWEEN %s AND %s "
                 "ORDER BY date DESC, horizon DESC LIMIT 1",
                 (stock_id, side, start, end),
             )
@@ -661,9 +716,12 @@ class Repository:
         if not ratios:
             return 0
         with self.conn.cursor() as cur:
-            cur.executemany("UPDATE stocks SET pledge_ratio = %s, pledge_date = %s WHERE stock_id = %s "
-                            "AND (pledge_date IS NULL OR pledge_date <= %s)",
-                            [(v, as_of, k, as_of) for k, v in ratios.items()])
+            cur.execute(
+                "UPDATE stocks s SET pledge_ratio=x.ratio, pledge_date=%s "
+                "FROM unnest(%s::text[],%s::numeric[]) AS x(stock_id,ratio) WHERE s.stock_id=x.stock_id "
+                "AND (s.pledge_date IS NULL OR s.pledge_date < %s OR "
+                "(s.pledge_date = %s AND s.pledge_ratio IS NULL))",
+                (as_of, list(ratios), list(ratios.values()), as_of, as_of))
             return cur.rowcount
 
     def market_caps(self, ids: list[str]) -> dict[str, float | None]:
@@ -780,7 +838,7 @@ class Repository:
 
     def daily_summary(self, on_date: date) -> dict | None:
         with self.conn.cursor() as cur:
-            cur.execute("SELECT facts, reasons, plan, narrative, generated_by, updated_at FROM daily_summaries "
+            cur.execute("SELECT facts, reasons, plan, narrative, generated_by, updated_at FROM verified_daily_summaries "
                         "WHERE date = %s", (on_date,))
             row = cur.fetchone()
         if not row:

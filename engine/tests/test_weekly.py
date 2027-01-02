@@ -234,7 +234,7 @@ def test_reference_tests_do_not_rank_and_run_delay_only_at_worst_slippage(monkey
     summary = dict(objective=OBJ, slippage=0.001, stress_slippage=0.003, position_limit=0.12)
     delayed = []
 
-    def replay(ctx, plans, settings, changes, calendar=None, stress=None):
+    def replay(ctx, plans, settings, changes, calendar=None, stress=None, *, odd_quotes=None):
         draw = -0.15
         if plans == "late":
             assert calendar is None and stress == 0.005
@@ -243,7 +243,7 @@ def test_reference_tests_do_not_rank_and_run_delay_only_at_worst_slippage(monkey
         elif calendar is not None and calendar[0].month == 4 and stress == 0.002:
             draw = -0.17
         return dict(start="2023-01-03", end="2024-03-29", total_return=0.1, cagr=0.09,
-                    max_drawdown=draw, trades=60, win_rate=0.5), {}
+                    max_drawdown=draw, trades=60, win_rate=0.5), {"odd_lots": {"sold": 3, "bought": 4}}
 
     monkeypatch.setattr(weekly, "delayed_plans", lambda ctx, settings, days: "late" if days == 14 else None)
     monkeypatch.setattr(weekly, "replay", replay)
@@ -253,6 +253,12 @@ def test_reference_tests_do_not_rank_and_run_delay_only_at_worst_slippage(monkey
     assert delayed[0] == {} and [r[MIN_SCORE] for r in delayed[1:]] == [70, 70]
     assert all(r["periods"] == 8 and r["breaches"] == 1 and r["rolling_worst"] == -0.17 for r in checks["rows"])
     assert all(r["delayed_drawdown"] == -0.16 and r["worst_drawdown"] == -0.15 for r in checks["rows"])
+    data = {("A", cal[0].date()): object()}, {"expected": 1, "available": 1, "zero_volume": 0, "fingerprint": "0" * 16}
+    extra = weekly.reference_tests(ctx, {}, S, summary, cfg, odd_data=data)
+    odd = extra.pop("odd_lots")
+    assert extra == checks and odd["expected"] == 1
+    assert [r["limit"] for r in odd["rows"]] == [.12, .06, .05]
+    assert all(r["standard"]["sold"] == 3 and r["delayed"]["metrics"]["max_drawdown"] == -.16 for r in odd["rows"])
     cfg["reference"]["entry_score"] = 50
     with pytest.raises(BacktestError, match="門檻"):
         weekly.reference_tests(ctx, {}, S, summary, cfg)

@@ -317,7 +317,11 @@ def score_universe(settings: Settings, stocks: dict[str, StockFrames],
                     if key == "valuation_position" and not e.get("missing"):
                         note.append(f"以{indicators[sid][key].extras.get('basis', '本益比')}計")
                     if key == "pledge" and not e.get("missing"):
-                        note.append(f"質押 {indicators[sid][key].extras.get('pct', 0):.1f}%")
+                        pledge = indicators[sid][key]
+                        reported = pledge.history(as_of).index[-1].date()
+                        pct = pledge.extras.get("pct_by_date", {}).get(reported)
+                        if pct is not None:
+                            note.append(f"質押 {pct:.1f}%（{reported} 出表）")
                     if key == "relative_strength" and not e.get("missing"):
                         note.append(f"相對{indicators[sid][key].extras.get('vs', '加權指數')}，不含最近一個月")
                     items.append({

@@ -57,7 +57,7 @@ def screen(plans, minimum):
     return result
 
 
-def replay(ctx, plans, settings, changes, calendar=None, stress=None):
+def replay(ctx, plans, settings, changes, calendar=None, stress=None, *, odd_quotes=None):
     if calendar is None:
         calendar = ctx.calendar
     values = dict(changes)
@@ -66,7 +66,8 @@ def replay(ctx, plans, settings, changes, calendar=None, stress=None):
     s = apply_overrides(settings, _as_overrides(values))
     if MIN_SCORE in changes:
         plans = screen(plans, changes[MIN_SCORE])
-    r = simulate(plans, {sid: f.prices for sid, f in ctx.frames.items()}, calendar, s, _groups_of(ctx.groups))
+    r = simulate(plans, {sid: f.prices for sid, f in ctx.frames.items()}, calendar, s, _groups_of(ctx.groups),
+                 odd_quotes=odd_quotes)
     if r["anomalies"] or len(r["equity"]) != len(calendar):
         raise BacktestError("交易模擬出現異常或淨值不完整")
     benchmarks = {k: ctx.series[k] for k in s.backtest["benchmarks"] if ctx.series.get(k)}
@@ -211,7 +212,17 @@ def delayed_plans(ctx, settings, days):
     return {d: planner.day(d) for d in ctx.calendar.date}
 
 
-def reference_tests(ctx, plans, settings, summary, weekly):
+def _odd_run(ctx, plans, settings, changes, slip, quotes):
+    metrics, run = replay(ctx, plans, settings, changes, stress=slip, odd_quotes=quotes)
+    obs = run["odd_lots"]
+    # 若委託當天沒有零股報表，省略該組績效，避免把資料空白當成沒有成交。
+    return {"missing": obs.get("missing", 0), "no_volume": obs.get("no_volume", 0),
+            "insufficient": obs.get("insufficient_volume", 0), "bought": obs.get("bought", 0),
+            "sold": obs.get("sold", 0),
+            "metrics": None if obs.get("missing") else {k: metrics[k] for k in ("cagr", "max_drawdown", "trades")}}
+
+
+def reference_tests(ctx, plans, settings, summary, weekly, *, odd_data=None):
     """僅在調參區間比較固定規則。延遲公告重建訊號後，用最大的滑價重播整段。"""
     cfg = weekly["reference"]
     delay = cfg["delay_days"]
@@ -229,6 +240,7 @@ def reference_tests(ctx, plans, settings, summary, weekly):
     threshold = summary["objective"]["max_drawdown"]
     periods = list(quarterly_windows(ctx.calendar, ctx.stop))
     rows = []
+    odd_rows = []
     for changes in rules:
         full = []
         rolling = []
@@ -247,8 +259,18 @@ def reference_tests(ctx, plans, settings, summary, weekly):
             "rolling_worst": min((m["max_drawdown"] for m in rolling), default=None),
             "full": full, "windows": rolling,
         })
-    return {**{k: cfg[k] for k in ("delay_days", "entry_score", "exit_score", "trailing_percent", "breakeven_at")},
-            "slips": slips, "rows": rows}
+        if odd_data and odd_data[0]:
+            quotes = odd_data[0]
+            odd_rows.append({
+                "limit": rows[-1]["limit"],
+                "standard": _odd_run(ctx, plans, settings, changes, summary["slippage"], quotes),
+                "delayed": _odd_run(ctx, delayed, settings, changes, slips[-1], quotes),
+            })
+    result = {**{k: cfg[k] for k in ("delay_days", "entry_score", "exit_score", "trailing_percent", "breakeven_at")},
+              "slips": slips, "rows": rows}
+    if odd_data:
+        result["odd_lots"] = {**odd_data[1], "rows": odd_rows}
+    return result
 
 
 def evaluate_search(ctx, plans, settings, cfg, rows):
@@ -376,6 +398,22 @@ def render(summary):
             runs = f"{r['breaches']} / {r['periods']}" if r["periods"] else "—"
             lines.append(f"| {label} | {pct(r['cagr'])} | {pct(r['max_drawdown'])} | {pct(r['worst_drawdown'])} "
                          f"| {runs} | {pct(r['delayed_drawdown'])} |")
+        if "odd_lots" in ref:
+            odd = ref["odd_lots"]
+            lines += ["", "## 盤中零股成交對照", "",
+                      f"有零股資料的個股交易日為 {odd['available']:,} / {odd['expected']:,}，其中 "
+                      f"{odd['zero_volume']:,} 筆為零成交。資料版本 `{odd['fingerprint']}`。",
+                      "只替換零股的成交行情，沿用一般行情選股、收盤估值及原滑價。整日成交量不足時不成交。"
+                      "若委託缺少行情，該組不列績效。日資料無法重現逐筆撮合、排隊或部分成交。"]
+            if odd["rows"]:
+                lines += ["", "| 單檔上限 | 原年化 | 零股年化 | 零股回撤 | 延後公告回撤 | 零股平倉 |",
+                          "|---|---:|---:|---:|---:|---:|"]
+            for base, row in zip(ref["rows"], odd["rows"], strict=bool(odd["rows"])):
+                normal = row["standard"]["metrics"] or {}
+                late = row["delayed"]["metrics"] or {}
+                sold = row["standard"]["sold"] if normal else "—"
+                lines.append(f"| {row['limit']:.0%} | {pct(base['cagr'])} | {pct(normal.get('cagr'))} | "
+                             f"{pct(normal.get('max_drawdown'))} | {pct(late.get('max_drawdown'))} | {sold} |")
     if "review" in summary:
         lines += ["", "## 近一年歷史重播", "", "此期間與先前研究重疊，屬歷史對照，未用來計算排名。"
                   "各組均從現金開始。", "", *header]
@@ -444,6 +482,8 @@ def status_detail(summary):
                                           "delayed_drawdown", "delayed_trades", "periods", "breaches", "rolling_worst")}
                      for r in ref["rows"]],
         }
+        if "odd_lots" in ref:
+            detail["reference"]["odd_lots"] = ref["odd_lots"]
     return detail
 
 
@@ -457,6 +497,7 @@ def record_completed(conn, summary, started_at):
 
 
 def main(*, all_stress=False, record=False):
+    from engine.backtest.odd_lots import load_odd_quotes
     from engine.db import connect
     from engine.repository import Repository
 
@@ -469,6 +510,7 @@ def main(*, all_stress=False, record=False):
         if not end:
             raise BacktestError("缺少加權指數資料")
         ctx = load_context(settings, repo, *periods(settings, end)["tune"])
+        odd_data = load_odd_quotes(conn, ctx) if cfg["weekly"].get("reference") else None
     planner = Planner(settings, ctx.frames, ctx.groups, ctx.series, ctx.shares)
     plans = {}
     for i, d in enumerate(ctx.calendar.date):
@@ -488,7 +530,7 @@ def main(*, all_stress=False, record=False):
         summary["deep_stress"] = deep_stress(ctx, plans, settings, summary, extra)
     if cfg["weekly"].get("reference"):
         print("固定規則與公告延遲驗證", flush=True)
-        summary["reference"] = reference_tests(ctx, plans, settings, summary, cfg["weekly"])
+        summary["reference"] = reference_tests(ctx, plans, settings, summary, cfg["weekly"], odd_data=odd_data)
     summary["fingerprint"] = fingerprint(settings, ctx)
     save(summary, Path("reports"))
     if record:

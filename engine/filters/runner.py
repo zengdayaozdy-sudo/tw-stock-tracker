@@ -38,7 +38,7 @@ def _day_start(d: date) -> datetime:
 def run_liquidity(settings: Settings, repo: Repository, as_of: date) -> dict[str, Any]:
     ids = universe(settings, repo)
     cfg = {**settings.risk["liquidity"], "lot_size": settings.risk["position"]["lot_size"]}
-    flags = liquidity_flags(ids, repo.avg_volume(ids, as_of, AVG_DAYS), repo.stock_status(ids), cfg)
+    flags = liquidity_flags(ids, repo.avg_volume(ids, as_of, AVG_DAYS), repo.stock_status(ids, as_of), cfg)
     repo.replace_flags(as_of, "liquidity", flags)
     repo.conn.commit()
     excluded = sorted({f["stock_id"] for f in flags})
@@ -305,7 +305,23 @@ def refresh_events(settings: Settings, repo: Repository, exchange, as_of: date) 
         merged.setdefault((r["stock_id"], r["date"], r["event_type"]), r)
     n = repo.upsert("events", merged.values())
     repo.conn.commit()
-    return {"events": n, "errors": errors}
+    # 與提醒範圍相同。月底要一起查看下個月，跨年時使用新的民國年。
+    months = sorted({as_of.replace(day=1), (as_of + timedelta(days=20)).replace(day=1)})
+    changed = withdrawn = 0
+    for month in months:
+        for market in ("twse", "tpex"):
+            try:
+                meetings = exchange.conferences(market, month)
+            except (SourceError, ValueError, KeyError) as exc:
+                errors.append(f"{market} {month:%Y-%m} 法說會更新失敗 {exc}")
+                if any(word in str(exc) for word in ("401", "403", "429", "拒絕")):
+                    return {"events": n + changed, "withdrawn": withdrawn, "errors": errors}
+                continue
+            saved, removed = repo.sync_conferences(market, month, meetings, as_of)
+            repo.conn.commit()
+            changed += saved
+            withdrawn += removed
+    return {"events": n + changed, "withdrawn": withdrawn, "errors": errors}
 
 
 def trading_calendar(exchange) -> tuple[TradingCalendar, str | None]:
@@ -338,6 +354,7 @@ def run_filters(settings: Settings, repo: Repository, exchange, as_of: date,
         out["warnings"] += series["errors"]
         ev = refresh_events(settings, repo, exchange, as_of)
         out["events_saved"] = ev["events"]
+        out["conferences_withdrawn"] = ev["withdrawn"]
         out["warnings"] += ev["errors"]
         cal, err = trading_calendar(exchange)
         if err:

@@ -20,21 +20,26 @@ TITLES = {
         "prices": "每日收盤行情", "valuations": "個股日本益比、殖利率及股價淨值比",
         "institutional": "三大法人買賣超日報", "margin": "融資融券彙總", "sbl": "信用額度總量管制餘額表",
         "shareholding": "外資及陸資投資持股統計",
+        "odd_lots": "盤中零股交易行情單",
     },
     "tpex": {
         "prices": "上櫃股票行情", "valuations": "上櫃股票個股本益比、殖利率、股價淨值比",
         "institutional": "三大法人日交易資訊", "margin": "融資融券餘額", "sbl": "信用額度總量管制餘額表",
         "shareholding": "櫃檯買賣股票僑外資及陸資持股比例排行表",
+        "odd_lots": "盤中零股每日收盤行情",
     },
 }
 REQUIRED = {
     "twse": {
         "prices": ("證券代號", "證券名稱", "開盤價", "最高價", "最低價", "收盤價", "成交股數", "成交金額"),
+        "odd_lots": ("證券代號", "當日第一次成交價", "當日最高價", "當日最低價", "當日最後一次成交價",
+                     "成交股數", "成交筆數", "成交金額"),
         "margin": ("代號", "今日餘額"), "shareholding": ("證券代號", "全體外資及陸資持股比率"),
         "sbl": ("代號", "當日還券", "當日餘額"), "valuations": ("證券代號", "本益比", "股價淨值比", "殖利率(%)"),
     },
     "tpex": {
         "prices": ("代號", "名稱", "開盤", "最高", "最低", "收盤", "成交股數", "成交金額(元)"),
+        "odd_lots": ("代號", "首筆成交價", "最高", "最低", "最後成交價", "成交股數", "成交筆數", "成交金額(元)"),
         "margin": ("代號", "資餘額", "券餘額"), "shareholding": ("代號", "僑外資及陸資持股比率(E=C/A)"),
         "sbl": ("股票代號", "融券當日餘額", "借券賣出當日還券", "借券賣出當日餘額"),
         "valuations": ("股票代號", "本益比", "股價淨值比", "殖利率(%)"),
@@ -171,7 +176,8 @@ def request_daily(http: HttpClient, url: str, market: str, key: str, day: date, 
         if parse_tw_date(payload.get("date")) != day:
             raise SourceError("日報日期不符")
         tables = payload.get("tables") or [payload]
-        title = TITLES[market][key] if market == "twse" and key in ("prices", "margin") else ""
+        check_title = key == "odd_lots" or (market == "twse" and key in ("prices", "margin"))
+        title = TITLES[market][key] if check_title else ""
         if not any(isinstance(t, dict) and title in str(t.get("title")) and t.get("data") and t.get("fields")
                    for t in tables):
             raise SourceError("日報缺少表格")

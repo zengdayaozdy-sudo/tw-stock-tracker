@@ -167,6 +167,8 @@ def fingerprint(settings: Settings, ctx: Context) -> str:
         add(benchmark.to_json(orient="split", date_format="iso", double_precision=15))
     for sid, f in sorted(ctx.frames.items()):
         add((sid, f.industry, f.shares, f.pledge))
+        if f.pledge_history:
+            add(("pledge_history", f.pledge_history))
         for df in (f.prices, f.valuations, f.chips):
             # 以日期為索引。以欄名區分空表與資料格式變更。
             add(df.to_json(orient="split", date_format="iso", double_precision=15))

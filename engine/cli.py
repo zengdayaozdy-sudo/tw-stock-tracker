@@ -255,11 +255,30 @@ def cmd_maintenance(args) -> None:
 def cmd_backfill(args) -> None:
     from engine.history import backfill
     from engine.joblog import job_run
+    from engine.odd_history import fill as fill_odd_lots
+    from engine.pledge_history import fill as fill_pledges
+    from engine.status_history import fill as fill_status
 
     _settings, conn, repo, exchange = _services()
     ids = args.stocks or repo.watchlist()
-    with job_run(conn, "backfill", _parse_date(None)) as run:
-        counts = backfill(repo, exchange, ids, args.years, _parse_date(None))
+    today = _parse_date(None)
+    with job_run(conn, "backfill", today) as run:
+        if args.odd_lots or args.pledges or args.status_history:
+            if not 0 < args.years < today.year - 1911:
+                raise ValueError("請填入有效的回補年數")
+            start = today.replace(year=today.year - args.years, day=1)
+            warnings = []
+            if args.status_history:
+                counts = fill_status(repo, exchange, start, today, warnings, max_seconds=19_200, commit_batches=True,
+                                     excluded=_settings.risk["liquidity"].get("exclude_status") or ())
+            elif args.pledges:
+                counts = fill_pledges(repo, exchange, today, warnings, start=start, ids=ids)
+            else:
+                counts = fill_odd_lots(repo, exchange, ids, start, today, warnings,
+                                       commit_batches=True, max_seconds=19_200)
+            counts.update(warning_count=len(warnings), warnings=warnings[:10])
+        else:
+            counts = backfill(repo, exchange, ids, args.years, today)
         run.note(stocks=ids, years=args.years, counts=counts)
     print(json.dumps(counts, ensure_ascii=False, indent=2))
 
@@ -452,6 +471,16 @@ def cmd_probe(args) -> None:
                 print(f"\n[{market}.{key}] 失敗：{e}")
 
 
+def _skip_without_prices(conn, as_of, run) -> bool:
+    """休市或行情尚未出表時保留既有結果，不新增空白評分及過期標記。"""
+    if conn.execute("SELECT 1 FROM daily_prices WHERE date=%s AND close>0 LIMIT 1", (as_of,)).fetchone():
+        return False
+    message = "當日尚無收盤行情，略過本次作業"
+    run.skip(message)
+    print(f"{as_of} {message}")
+    return True
+
+
 def cmd_score(args) -> None:
     from engine.db import connect
     from engine.joblog import job_run
@@ -466,6 +495,8 @@ def cmd_score(args) -> None:
     conn = connect()
     repo = Repository(conn)
     with job_run(conn, "score", as_of) as run:
+        if _skip_without_prices(conn, as_of, run):
+            return
         ids = universe(settings, repo)
         frames = load_frames(repo, ids, as_of, settings.scoring["lookback_years"])
         results = score_universe(settings, frames, load_groups(repo), as_of)
@@ -500,6 +531,8 @@ def cmd_liquidity(args) -> None:
     as_of = _parse_date(args.date)
     conn = connect()
     with job_run(conn, "liquidity", as_of) as run:
+        if _skip_without_prices(conn, as_of, run):
+            return
         result = run_liquidity(settings, Repository(conn), as_of)
         run.note(universe=result["universe"], excluded=result["excluded"])
     print(f"流動性過濾：{result['universe']} 檔中排除 {result['excluded']} 檔")
@@ -531,6 +564,8 @@ def cmd_filters(args) -> None:
     as_of = _parse_date(args.date)
     settings, conn, repo, exchange = _services()
     with job_run(conn, "filters", as_of) as run:
+        if _skip_without_prices(conn, as_of, run):
+            return
         result = run_filters(settings, repo, exchange, as_of, refresh=not args.no_refresh)
         run.note(**result)
     print(f"大盤燈號：{result['light_label']}（合計 {result['light_total']:+d}）")
@@ -1027,6 +1062,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("backfill", help="回補自選股歷史資料（使用交易所公開資料）")
     p.add_argument("--years", type=int, default=5)
+    source = p.add_mutually_exclusive_group()
+    source.add_argument("--odd-lots", action="store_true", help="只回補一般行情日期對應的盤中零股日報")
+    source.add_argument("--pledges", action="store_true", help="只回補公開資訊觀測站每月董監質押表")
+    source.add_argument("--status-history", action="store_true", help="回補兩市場注意、處置及變更交易公告")
     p.add_argument("stocks", nargs="*", help="股票代號，省略則為全部自選股")
     p.set_defaults(func=cmd_backfill)
 

@@ -4,6 +4,7 @@ import { jobsRecent, lastHeartbeat, latestJobAny, sourceCoverage } from "@/lib/q
 import { requireSession } from "@/lib/session";
 import { weeklyReport } from "@/lib/weekly-research";
 import { WeeklyResearch } from "./WeeklyResearch";
+import styles from "./coverage.module.css";
 
 const JOB_LABELS: Record<string, string> = {
   fetch: "資料抓取", liquidity: "流動性", news: "消息面", score: "評分", filters: "濾網", signals: "買進訊號",
@@ -92,7 +93,7 @@ export default async function StatusPage() {
       <div style={{ height: 14 }} />
       <div className="grid two">
         <Panel icon="database" title="自選股與持股" meta="依各資料更新週期">
-          <div className="table-wrap">
+          <div className={`table-wrap ${styles.coverage}`}>
             <table>
               <thead><tr><th>資料</th><th>日期或期別</th><th className="n">涵蓋檔數</th></tr></thead>
               <tbody>
@@ -117,13 +118,27 @@ export default async function StatusPage() {
               </tbody>
             </table>
           </div>
-          <p className="panel-body small muted">
-            行情須有開高低收、成交量與成交金額。估值核對股價淨值比和殖利率。停牌、尚未公告或不適用信用交易時，可能缺少當期數值。
-            集保採每週最後交易日，董監質押比採交易所彙總表出表日。這兩項顯示最近一期的涵蓋檔數。
-          </p>
+          <div className={`panel-body small muted ${styles.notes}`}>
+            {(coverage.pledge.twse || coverage.pledge.tpex) && (
+              <p className={styles.dates}>
+                <strong>質押出表日</strong>
+                {coverage.pledge.twse && <span>上市 {coverage.pledge.twse}</span>}
+                {coverage.pledge.tpex && <span>上櫃 {coverage.pledge.tpex}</span>}
+              </p>
+            )}
+            <p className={styles.dates}>
+              <strong>公開資訊觀測站法說會</strong>
+              {coverage.conferences.next
+                ? <><span>至 {coverage.conferences.through} 共 {coverage.conferences.companies} 檔</span>
+                    <span>最近一場 {coverage.conferences.next}</span></>
+                : <span>至 {coverage.conferences.through} 尚無自動匯入的場次</span>}
+            </p>
+            <p>董監質押比按月統計，從各市場出表日開始計分。集保採週檔資料日，下一個交易日才計分。</p>
+            <p>行情核對開高低收、成交量與金額。零股日報包含明列零成交的股票。估值核對股價淨值比及殖利率。停牌、未公告或不適用信用交易時可能缺值。</p>
+          </div>
         </Panel>
         <Panel icon="database" title="市場指標" meta="美股採紐約交易日">
-          <div className="table-wrap">
+          <div className={`table-wrap ${styles.coverage}`}>
             <table>
               <thead><tr><th>指標</th><th>主要來源</th><th className="n">最新日期</th></tr></thead>
               <tbody>

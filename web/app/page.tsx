@@ -6,7 +6,7 @@ import { Updated } from "@/components/Updated";
 import { FinnhubPanels } from "@/components/FinnhubPanels";
 import { BuySignalTable, Change, Panel, StockLink } from "@/components/ui";
 import { LIGHT_LABELS, dateLabel, money, num, reboundEvidence, timeTaipei, tone } from "@/lib/format";
-import { dailySummary, dataUpdates, holdingsDetail, lastHeartbeat, latestDate, latestJob, market, runtimeConfig, signalsOn } from "@/lib/queries";
+import { dailySummary, dataUpdates, holdingsDetail, lastHeartbeat, latestDate, latestJob, market, runtimeConfig, signalCorrections, signalsOn } from "@/lib/queries";
 import { requireSession } from "@/lib/session";
 import { goToStock } from "./actions";
 
@@ -96,7 +96,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
       </>
     );
 
-  const [m, buys, sells, holdings, fetchJob, signalJob, notifyJob, heartbeat, upd, summary, runtime] = await Promise.all([
+  const [m, buys, sells, holdings, fetchJob, signalJob, notifyJob, heartbeat, upd, summary, runtime, corrections] = await Promise.all([
     market(date),
     signalsOn(date, "buy"),
     signalsOn(date, "sell"),
@@ -108,6 +108,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
     dataUpdates(),
     dailySummary(date),
     requested ? null : runtimeConfig(),
+    signalCorrections(date),
   ]);
   const limit = runtime?.config.risk.position.max_holdings;
   const ranked = (m?.groups ?? []).filter((g) => g.rank);
@@ -136,6 +137,16 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
         </form>
       </header>
 
+      {corrections.length > 0 && (
+        <div className="notice" role="status">
+          <div className="signal-corrections">
+            <strong>依交易所公告撤回 {corrections.reduce((sum, row) => sum + row.withdrawn, 0)} 筆買進訊號</strong>
+            {corrections.map((row) => (
+              <span key={row.stock_id}><StockLink id={row.stock_id} name={row.name} />（{row.reasons.join("、")}）</span>
+            ))}
+          </div>
+        </div>
+      )}
       <section className="kpis" aria-label="今日摘要">
         <div className={`kpi kpi-light light-${m?.light ?? "none"}`}>
           <div className="kpi-label">大盤燈號</div>

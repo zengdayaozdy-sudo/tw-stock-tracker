@@ -65,6 +65,15 @@ def load_frames(repo: Repository, ids: list[str], as_of: date, lookback_years: i
             extra[sid] = (float(shares) if shares else None,
                           (pdate, float(pratio)) if pdate is not None and pdate <= as_of and pratio is not None else None)
 
+        cur.execute(
+            "SELECT stock_id,published_date,min(ratio) FROM pledge_history "
+            "WHERE stock_id=ANY(%s) AND published_date BETWEEN %s AND %s "
+            "GROUP BY stock_id,published_date HAVING min(ratio)=max(ratio) ORDER BY stock_id,published_date",
+            (ids, start, as_of))
+        pledges: dict[str, list[tuple[date, float]]] = {}
+        for sid, published, ratio in cur:
+            pledges.setdefault(sid, []).append((published, float(ratio)))
+
         # 加權指數（相對強弱的比較基準）
         cur.execute("SELECT date, value FROM market_series WHERE series = 'taiex' AND date BETWEEN %s AND %s "
                     "ORDER BY date", (start, as_of))
@@ -94,6 +103,7 @@ def load_frames(repo: Repository, ids: list[str], as_of: date, lookback_years: i
             benchmark=benchmark,
             shares=extra.get(sid, (None, None))[0],
             pledge=extra.get(sid, (None, None))[1],
+            pledge_history=tuple(pledges.get(sid, ())),
         )
         for sid in ids
     }

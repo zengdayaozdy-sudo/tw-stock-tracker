@@ -7,16 +7,29 @@ const interval = { start: z.iso.date(), end: z.iso.date() };
 const performance = z.object({ cagr: z.number().nullable(), max_drawdown: drawdown, trades: count });
 const rule = z.object({ trial: count, limit: z.number().positive().max(1), metrics: performance, stress: performance });
 const validation = z.object({ total_return: z.number(), max_drawdown: drawdown });
+const oddRun = z.object({
+  missing: count, no_volume: count, insufficient: count, bought: count, sold: count,
+  metrics: performance.nullable(),
+}).refine((v) => (v.missing > 0) === (v.metrics === null) && v.sold <= v.bought &&
+  (!v.metrics || v.sold <= v.metrics.trades));
+const oddLots = z.object({
+  expected: count, available: count, zero_volume: count, fingerprint: z.string().regex(/^[a-f0-9]{16}$/),
+  rows: z.array(z.object({ limit: z.number().positive().max(1), standard: oddRun, delayed: oddRun })),
+}).refine((v) => v.available <= v.expected && v.zero_volume <= v.available &&
+  (v.available > 0) === (v.rows.length > 0));
 const reference = z.object({
   delay_days: count.positive(), entry_score: z.number().min(0).max(100), exit_score: z.number().min(0).max(100),
   trailing_percent: fraction, breakeven_at: fraction.nullable(),
   slips: z.array(fraction).min(1),
+  odd_lots: oddLots.optional(),
   rows: z.array(performance.extend({
     baseline: z.boolean(), limit: z.number().positive().max(1),
     worst_drawdown: drawdown, delayed_drawdown: drawdown, delayed_trades: count,
     rolling_worst: drawdown.nullable(), breaches: count, periods: count,
   })).min(2),
 }).refine((r) => r.slips.every((v, i) => i === 0 || r.slips[i - 1] < v) &&
+  (!r.odd_lots?.available || (r.odd_lots.rows.length === r.rows.length &&
+    r.odd_lots.rows.every((v, i) => v.limit === r.rows[i].limit))) &&
   r.rows.every((row, i) => row.baseline === (i === 0) && row.breaches <= row.periods &&
     row.worst_drawdown <= row.max_drawdown && row.periods === r.rows[0].periods &&
     row.periods % r.slips.length === 0 && (row.rolling_worst === null) === (row.periods === 0)));
