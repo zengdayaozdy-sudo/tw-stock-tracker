@@ -23,7 +23,7 @@ from engine.filters.market_light import (
     twd_trend,
 )
 from engine.filters.news import dedup_key, news_flags, parse_rss
-from engine.sources.common import HttpClient
+from engine.sources.common import HttpClient, SourceError
 from engine.sources.exchanges import ExchangeClient, _in_period
 
 AS_OF = date(2026, 11, 6)  # 週五
@@ -454,10 +454,10 @@ def test_market_turnover_and_institutional_amount_parsing():
     # 2026-11-13 實測欄位：FMTQIK（每日市場成交資訊）、BFI82U（三大法人買賣金額統計表）
     turnover = {"stat": "OK", "fields": ["日期", "成交股數", "成交金額", "成交筆數", "發行量加權股價指數", "漲跌點數"],
                 "data": [["115/11/12", "13,624,025,071", "1,013,293,000,000", "5,191,586", "43,091.87", "-1,165.28"]]}
-    amount = {"stat": "OK", "fields": ["單位名稱", "買進金額", "賣出金額", "買賣差額"], "data": [
-        ["自營商(自行買賣)", "1", "1", "-2,980,767,002"], ["自營商(避險)", "1", "1", "-3,560,201,288"],
-        ["投信", "1", "1", "12,385,430,000"], ["外資及陸資(不含外資自營商)", "1", "1", "-684,503,883"],
-        ["外資自營商", "0", "0", "0"], ["合計", "1", "1", "5,159,000,000"]]}
+    amount = {"stat": "OK", "date": "20261112", "fields": ["單位名稱", "買進金額", "賣出金額", "買賣差額"], "data": [
+        ["自營商(自行買賣)", "0", "2980767002", "-2,980,767,002"], ["自營商(避險)", "0", "3560201288", "-3,560,201,288"],
+        ["投信", "12385430000", "0", "12,385,430,000"], ["外資及陸資(不含外資自營商)", "0", "684503883", "-684,503,883"],
+        ["外資自營商", "0", "888", "-888"], ["合計", "12385430000", "7225472173", "5,159,957,827"]]}
     ex = _exchange({"FMTQIK": turnover, "BFI82U": amount})
     d = date(2026, 11, 12)
     assert ex.market_turnover_month(date(2026, 11, 1)) == [{"series": "twse_turnover", "date": d, "value": 1013293000000}]
@@ -467,6 +467,47 @@ def test_market_turnover_and_institutional_amount_parsing():
         {"series": "inst_dealer", "date": d, "value": -2980767002 - 3560201288},
     ]
     assert _exchange({"BFI82U": {"stat": "很抱歉，沒有符合條件的資料!"}}).institutional_amount(d) == []
+
+
+@pytest.mark.parametrize("problem", ["delay", "offline", "total", "duplicate", "partial", "row", "monthly"])
+def test_institutional_amount_checks_date_rows_and_market_total_before_csv_fallback(problem):
+    day = date(2026, 11, 12)
+    fields = ["單位名稱", "買進金額", "賣出金額", "買賣差額"]
+    rows = [
+        ["自營商(自行買賣)", "12", "9", "3"], ["自營商(避險)", "1", "3", "-2"],
+        ["投信", "4", "2", "2"], ["外資及陸資(不含外資自營商)", "7", "8", "-1"],
+        ["外資自營商", "1", "0", "1"], ["合計", "24", "22", "2"],
+    ]
+    stamp = "115年11月12日 三大法人買賣金額統計表"
+    backup = "\r\n".join([stamp, ",".join(fields), *[",".join(row) for row in rows], "說明", "備註"])
+    calls = []
+
+    def handler(request):
+        fmt = request.url.params["response"]
+        calls.append(fmt)
+        assert request.url.params["dayDate"] == "20261112"
+        if fmt == "csv":
+            return httpx.Response(200, content=backup.encode("cp950"))
+        if problem == "offline":
+            return httpx.Response(503)
+        if problem == "total":
+            rows[-1][1:] = ["25", "22", "3"]
+        if problem == "duplicate":
+            rows.append(rows[2])
+        if problem == "partial":
+            rows.pop(1)
+        if problem == "row":
+            rows[2][1] = "123"
+        return httpx.Response(200, json={"date": "20261111" if problem == "delay" else "20261112",
+                                         "params": {"type": "month" if problem == "monthly" else "day"},
+                                         "fields": fields, "data": rows})
+
+    ex = ExchangeClient(SETTINGS, HttpClient(transport=httpx.MockTransport(handler), max_retries=0))
+    assert [r["value"] for r in ex.institutional_amount(day)] == [-1, 2, 1]
+    assert calls == ["json", "csv"]
+    backup = backup.replace("11月12日", "11月11日")
+    with pytest.raises(SourceError, match="日期"):
+        ex.institutional_amount(day)
 
 
 MOPS_LIST = {"code": 200, "message": "查詢成功", "result": {"titles": [], "data": [

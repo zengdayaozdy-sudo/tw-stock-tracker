@@ -94,6 +94,52 @@ def _sbl_balance(fields: list[str], raw: list, market: str) -> int | None:
     return balance
 
 
+def _institutional_amount_rows(payload: dict, day: date) -> list[dict]:
+    """證交所 BFI82U 的外資自營商已計入自營商，計算三類總額時只取一次。"""
+    if not isinstance(payload, dict) or parse_tw_date(payload.get("date")) != day:
+        raise SourceError("證交所法人金額日期不符")
+    rows = {}
+    for r in _table(payload):
+        name = str(_col(r, "單位名稱") or "").strip().replace("（", "(").replace("）", ")")
+        buy, sell, net = (to_number(_col(r, field)) for field in ("買進金額", "賣出金額", "買賣差額"))
+        if not name or name in rows or None in (buy, sell, net) or buy - sell != net:
+            raise SourceError("證交所法人金額有重複、缺值或買賣差額不符")
+        rows[name] = (buy, sell, net)
+    foreign = "外資及陸資(不含外資自營商)"
+    dealer, hedge = "自營商(自行買賣)", "自營商(避險)"
+    parts = (foreign, "投信", dealer, hedge)
+    if not all(k in rows for k in (*parts, "合計")):
+        raise SourceError("證交所法人金額缺少分類或合計")
+    if any(sum(rows[k][i] for k in parts) != rows["合計"][i] for i in range(3)):
+        raise SourceError("證交所法人金額與合計不符")
+    return [
+        {"series": "inst_foreign", "date": day, "value": rows[foreign][2]},
+        {"series": "inst_trust", "date": day, "value": rows["投信"][2]},
+        {"series": "inst_dealer", "date": day, "value": rows[dealer][2] + rows[hedge][2]},
+    ]
+
+
+def _institutional_amount_csv(raw: bytes, day: date) -> list[dict]:
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("cp950")
+    reader = csv.reader(io.StringIO(text))
+    title = next(reader, [])
+    match = re.match(r"^(\d{3,4}年\d{1,2}月\d{1,2}日)\s*三大法人買賣金額統計表", title[0].strip() if title else "")
+    if not match or parse_tw_date(match[1]) != day:
+        raise SourceError("證交所法人金額 CSV 日期或標題不符")
+    fields = next(reader, [])
+    rows = []
+    for row in reader:
+        if not row or not row[0].strip():
+            continue
+        rows.append(row)
+        if row[0].strip() == "合計":
+            break
+    return _institutional_amount_rows({"date": day, "fields": fields, "data": rows}, day)
+
+
 @dataclass
 class ExchangeClient:
     settings: Settings
@@ -269,28 +315,27 @@ class ExchangeClient:
         return out
 
     def institutional_amount(self, trade_date: date) -> list[dict]:
-        """上市三大法人買賣差額（元，證交所公布值）：寫入 series inst_foreign／inst_trust／inst_dealer。
-
-        外資＝外資及陸資(不含外資自營商)＋外資自營商；自營商＝自行買賣＋避險。查無資料（休市、尚未公布）回傳空清單。
-        """
-        payload = self.raw("twse", "institutional_amount", date=trade_date.strftime("%Y%m%d"))
-        if isinstance(payload, dict) and payload.get("stat") not in (None, "OK"):
-            return []
-        sums = {"inst_foreign": 0.0, "inst_trust": 0.0, "inst_dealer": 0.0}
-        seen = set()
-        for r in _table(payload):
-            name = str(_col(r, "單位名稱") or "")
-            value = to_number(_col(r, "買賣差額"))
-            if value is None or "合計" in name:
-                continue
-            key = next((k for word, k in (("外資", "inst_foreign"), ("投信", "inst_trust"), ("自營商", "inst_dealer"))
-                        if word in name), None)
-            if key:
-                sums[key] += value
-                seen.add(key)
-        if seen != set(sums):
-            return []
-        return [{"series": k, "date": trade_date, "value": v} for k, v in sums.items()]
+        """上市法人買賣差額（元）。交易日、各列與市場合計均須一致。"""
+        stamp = trade_date.strftime("%Y%m%d")
+        try:
+            payload = self.raw("twse", "institutional_amount", date=stamp)
+            if isinstance(payload, dict) and "沒有符合條件" in str(payload.get("stat")):
+                return []
+            if isinstance(payload, dict) and payload.get("stat") not in (None, "OK"):
+                raise SourceError(f"證交所法人金額：{payload.get('stat')}")
+            # 月、週報也可能帶有區間第一個交易日的 date，不能誤當成單日。
+            if isinstance(payload, dict) and ((payload.get("params") or {}).get("type") not in (None, "day")
+                                              or "至" in str(payload.get("title", ""))):
+                raise SourceError("證交所法人金額非單日資料")
+            return _institutional_amount_rows(payload, trade_date)
+        except (SourceError, TypeError, AttributeError) as exc:
+            if any(code in str(exc) for code in ("HTTP 429", "429 Too Many Requests", "403 Forbidden")):
+                raise
+            url = self._url("twse", "institutional_amount_csv", date=stamp)
+            try:
+                return _institutional_amount_csv(self.http.get_bytes(url), trade_date)
+            except (SourceError, UnicodeError, csv.Error) as backup:
+                raise SourceError(f"證交所法人金額查核失敗，主檔 {exc}，CSV {backup}") from backup
 
     def institutional(self, trade_date: date) -> list[dict]:
         out: list[dict] = []

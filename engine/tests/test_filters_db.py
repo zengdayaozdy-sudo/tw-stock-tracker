@@ -202,6 +202,27 @@ def test_filters_step_bearish_blocks_all_and_rerun_is_stable(repo):
     assert not any("大盤燈號偏空" in summary.get(s, {}).get("block", []) for s in STOCKS)
 
 
+def test_institutional_amount_reviews_prior_dates_and_repairs_any_partial_series(repo):
+    settings = load_settings("free")
+    run_filters(settings, repo, FakeExchange(), AS_OF)
+    first = DATES[-10].date()
+    prev = DATES[-2].date()
+    prev2 = DATES[-3].date()
+    # 只有最新一天的投信與較早一天的自營商缺值，外資都有。前日投信仍為早報金額。
+    repo.conn.execute("DELETE FROM market_series WHERE (series='inst_trust' AND date=%s) "
+                      "OR (series='inst_dealer' AND date=%s)", (AS_OF, first))
+    repo.conn.execute("UPDATE market_series SET value=1 WHERE series='inst_trust' AND date=%s", (prev,))
+    repo.conn.commit()
+    ex = FakeExchange()
+    run_filters(settings, repo, ex, AS_OF)
+    assert ex.amount_days == [AS_OF, prev, prev2, first]
+    assert repo.series("inst_trust", prev, AS_OF) == [(prev, 1.2e10), (AS_OF, 1.2e10)]
+    assert repo.series("inst_dealer", first, first) == [(first, -6.5e9)]
+    ex.amount_days.clear()
+    run_filters(settings, repo, ex, AS_OF)
+    assert not ex.amount_days
+
+
 def test_market_series_incremental_refresh(repo, fake_markets):
     settings = load_settings("free")
     run_filters(settings, repo, FakeExchange(), AS_OF)

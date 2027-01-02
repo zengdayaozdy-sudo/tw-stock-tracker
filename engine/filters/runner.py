@@ -19,6 +19,7 @@ from engine.pipeline import universe
 from engine.repository import Repository
 from engine.scoring.loader import load_groups
 from engine.signals.regime import market_regime
+from engine.sources.common import SourceError
 from engine.sources.markets import SERIES, missing_points
 
 log = logging.getLogger(__name__)
@@ -189,7 +190,7 @@ def refresh_market_series(settings: Settings, repo: Repository, exchange, as_of:
     except Exception as e:
         errors.append(f"加權指數抓取失敗：{e}")
 
-    # 盤勢總結用：集中市場成交金額（一次一個月）與三大法人買賣金額（逐日，只補缺的交易日）
+    # 盤勢總結用：集中市場成交金額（一次一個月）與三大法人買賣金額（逐日）。
     try:
         start = start_for("twse_turnover")
         month = start.replace(day=1)
@@ -201,12 +202,24 @@ def refresh_market_series(settings: Settings, repo: Repository, exchange, as_of:
     except Exception as e:
         errors.append(f"集中市場成交金額抓取失敗：{e}")
     try:
-        days = settings.notify.get("daily_summary", {}).get("flow_backfill_days", 45)
-        have = {d for d, _v in repo.series("inst_foreign", as_of - timedelta(days=days), as_of)}
-        trade_days = [d for d, _v in repo.series("taiex", as_of - timedelta(days=days), as_of) if d not in have]
+        cfg = settings.notify.get("daily_summary", {})
+        start = as_of - timedelta(days=cfg.get("flow_backfill_days", 45))
+        trade_days = [d for d, _v in repo.series("taiex", start, as_of)]
+        complete = set(trade_days)
+        for key in ("inst_foreign", "inst_trust", "inst_dealer"):
+            complete.intersection_update(d for d, v in repo.series(key, start, as_of) if v is not None)
+        needed = set(trade_days) - complete
+        # 初次取得新交易日資料時，順帶確認前幾個交易日的盤後定稿。同一日資料已齊就不重抓。
+        review = max(0, cfg.get("flow_review_days", 2))
+        if trade_days and trade_days[-1] in needed:
+            needed.update(trade_days[-(review + 1):])
         rows = []
-        for d in trade_days:
-            rows += exchange.institutional_amount(d)
+        for d in sorted(needed, reverse=True):
+            try:
+                rows += exchange.institutional_amount(d)
+            except SourceError as exc:
+                errors.append(f"{d} 三大法人買賣金額抓取失敗：{exc}")
+                break
         counts["inst_amount"] = repo.upsert("market_series", rows) if rows else 0
     except Exception as e:
         errors.append(f"三大法人買賣金額抓取失敗：{e}")

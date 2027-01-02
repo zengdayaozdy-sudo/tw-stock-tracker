@@ -41,6 +41,7 @@ python -m engine.backtest.weekly
 
 | 資料 | 主要來源 | 核對及缺漏處理 |
 |---|---|---|
+| 上市三大法人買賣金額 | [證交所每日統計表](https://www.twse.com.tw/zh/trading/foreign/bfi82u.html) | 使用公開 JSON，格式異動或資料日落後時改讀同日 CSV。核對交易日、各列買賣差額與合計，外資自營商只計入自營商。三類任一缺漏會重抓，新交易日順帶複核前兩個交易日。只用於盤勢摘要。 |
 | 公司基本資料 | [上市公司](https://data.gov.tw/dataset/18419)與[上櫃公司](https://data.gov.tw/dataset/25036) | 交易所連線失敗時讀官方同表號 CSV。檢查出表日期、產業、上市櫃日期、實收資本額及面額欄位，拒絕異常日期、重複公司及缺欄。 |
 | 交易日、行情、估值、三大法人、融資券、借券 | [證交所](https://openapi.twse.com.tw/) 與 [櫃買中心](https://www.tpex.org.tw/openapi/) | 歷史整批日報按市場及日期下載。成交量、法人及借券用股，融資融券用張。[上市](https://www.twse.com.tw/zh/trading/margin/twt93u.html)與[上櫃借券](https://www.tpex.org.tw/zh-tw/mainboard/trading/margin-trading/sbl.html)依前日餘額、賣出、還券與調整數核對。 |
 | 外資持股比例 | [上市統計](https://www.twse.com.tw/zh/trading/foreign/mi-qfiis.html) 及 [上櫃排行](https://www.tpex.org.tw/zh-tw/mainboard/trading/major-institutional/stock-ocfi.html) | 每日修補最近十個日曆日，核對實際交易日及 0–100% 範圍。 |
