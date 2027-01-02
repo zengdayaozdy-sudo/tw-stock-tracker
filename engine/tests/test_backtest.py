@@ -214,5 +214,28 @@ def test_signal_history_no_future_nonfinite_or_left_boundary():
     ind = Indicator(pd.Series([np.inf, 8.0, 12.0, 100.0, np.nan], index=dates), DAILY)
     day = date(2024, 2, 29)
     assert ind.history(day, after=pd.Timestamp("2023-02-28")).tolist() == [12.0]
+    assert ind.history_values(day, after=pd.Timestamp("2023-02-28")).tolist() == [12.0]
     assert ind.current(day, 1) == 12 and ind.current(day, 0) is None
     assert ind.current(date(2022, 1, 1)) is None
+
+
+def test_cash_only_replay_uses_calendar_and_skips_unrelated_prices(monkeypatch):
+    from engine.backtest import sim
+    from engine.backtest.plan import DayPlan
+
+    prices = {sid: f.prices for sid, f in _universe()[0].items()}
+    dates = prices["1111"].index[-10:]
+    built = []
+    build = sim.build_feed
+
+    def count(df, calendar):
+        built.append(id(df))
+        return build(df, calendar)
+
+    monkeypatch.setattr(sim, "build_feed", count)
+    plans = {d.date(): DayPlan(d.date(), "neutral") for d in dates}
+    result = simulate(plans, prices, dates, SETTINGS, {})
+    assert len(built) == 1
+    assert result["trades"] == []
+    assert result["equity"] == [(d.date(), SETTINGS.backtest["initial_capital"]) for d in dates]
+    assert result["exposure"] == [(d.date(), 0) for d in dates]

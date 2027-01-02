@@ -45,12 +45,23 @@ class Indicator:
         s = self.series.replace([np.inf, -np.inf], np.nan).dropna()
         return s if s.index.is_monotonic_increasing else s.sort_index(kind="stable")
 
-    def history(self, as_of: date, *, after: pd.Timestamp | None = None) -> pd.Series:
+    @cached_property
+    def _values(self) -> np.ndarray:
+        return self._valid.to_numpy(dtype=float, copy=False)
+
+    def _window(self, as_of: date, after: pd.Timestamp | None) -> slice:
         s = self._valid
         if s.empty:
-            return s
+            return slice(0, 0)
         lo = s.index.searchsorted(after, side="right") if after is not None else 0
-        return s.iloc[lo:s.index.searchsorted(pd.Timestamp(as_of), side="right")]
+        return slice(lo, s.index.searchsorted(pd.Timestamp(as_of), side="right"))
+
+    def history(self, as_of: date, *, after: pd.Timestamp | None = None) -> pd.Series:
+        return self._valid.iloc[self._window(as_of, after)]
+
+    def history_values(self, as_of: date, *, after: pd.Timestamp | None = None) -> np.ndarray:
+        """回測只讀取數值，和 history 共用相同的日期邊界。"""
+        return self._values[self._window(as_of, after)]
 
     def current(self, as_of: date, max_stale_days: int | None = None) -> float | None:
         s = self._valid
@@ -60,7 +71,7 @@ class Indicator:
         i = s.index.searchsorted(as_of, side="right") - 1
         if i < 0 or (max_stale_days is not None and (as_of - s.index[i]).days > max_stale_days):
             return None
-        return float(s.iat[i])
+        return float(self._values[i])
 
 
 def _empty(freq: str) -> Indicator:

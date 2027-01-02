@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
@@ -132,21 +133,24 @@ def _start(as_of: date, years: int) -> pd.Timestamp:
 
 
 def self_percentile(ind: Indicator, as_of: date, cfg: dict) -> float | None:
-    hist = ind.history(as_of, after=_start(as_of, cfg["lookback_years"]))
-    if len(hist) < cfg["min_observations"][ind.freq]:
+    hist = ind.history_values(as_of, after=_start(as_of, cfg["lookback_years"]))
+    if not len(hist) or len(hist) < cfg["min_observations"][ind.freq]:
         return None
-    return percentile(hist.values, float(hist.iloc[-1]))
+    # Indicator 已剔除缺值。並列者按平均名次計算，與 percentile 相同。
+    x = hist[-1]
+    # 保持 Python float，避免 NumPy scalar 在後續 round 時改變臨界分數。
+    return float((np.count_nonzero(hist < x) + 0.5 * np.count_nonzero(hist == x)) / len(hist) * 100)
 
 
 # ---------- 比較對象 ----------
 
 def peer_sets(
     settings: Settings, stocks: dict[str, StockFrames], groups: dict[str, tuple[str, set[str]]]
-) -> dict[str, set[str]]:
+) -> dict[str, frozenset[str]]:
     """每檔股票的比較對象（含自己）。"""
     ids = set(stocks)
     cfg = settings.scoring
-    out: dict[str, set[str]] = {}
+    out: dict[str, frozenset[str]] = {}
     if settings.enabled("market_percentile"):
         caps = sorted(((s.market_cap or 0, sid) for sid, s in stocks.items()), reverse=True)
         large = {sid for _, sid in caps[: cfg["large_cap_top_n"]] if stocks[sid].market_cap}
@@ -156,19 +160,30 @@ def peer_sets(
             b = sid in large
             by_bucket_industry.setdefault((b, s.industry), set()).add(sid)
             by_bucket.setdefault(b, set()).add(sid)
+        industries_by_size = {k: frozenset(v) for k, v in by_bucket_industry.items()}
+        sizes = {k: frozenset(v) for k, v in by_bucket.items()}
         for sid, s in stocks.items():
             b = sid in large
-            same = by_bucket_industry[(b, s.industry)]
-            out[sid] = same if s.industry and len(same) >= cfg["min_industry_size"] else by_bucket[b]
+            same = industries_by_size[(b, s.industry)]
+            out[sid] = same if s.industry and len(same) >= cfg["min_industry_size"] else sizes[b]
         return out
+    industries: dict[str, set[str]] = {}
+    memberships: dict[str, dict[str, list[set[str]]]] = {"custom": {}, "industry": {}}
+    for sid, stock in stocks.items():
+        if stock.industry:
+            industries.setdefault(stock.industry, set()).add(sid)
+    for kind, members in groups.values():
+        if kind not in memberships:
+            continue
+        active = members & ids
+        for sid in active:
+            memberships[kind].setdefault(sid, []).append(active)
     for sid, s in stocks.items():
-        custom = set().union(*[m for kind, m in groups.values() if kind == "custom" and sid in m] or [set()])
-        peers = (custom & ids) | {sid}
+        peers = {sid}.union(*memberships["custom"].get(sid, []))
         if len(peers) < cfg["min_peers"]:
-            industry = set().union(*[m for kind, m in groups.values() if kind == "industry" and sid in m] or [set()])
-            same_industry = {x for x, st in stocks.items() if s.industry and st.industry == s.industry}
-            peers = ((industry | same_industry) & ids) | {sid}
-        out[sid] = peers if len(peers) >= cfg["min_peers"] else {sid}
+            same_industry = industries.get(s.industry, set()) if s.industry else set()
+            peers = {sid}.union(same_industry, *memberships["industry"].get(sid, []))
+        out[sid] = frozenset(peers if len(peers) >= cfg["min_peers"] else {sid})
     return out
 
 
@@ -187,8 +202,9 @@ def _clean(x: Any) -> Any:
 def score_universe(settings: Settings, stocks: dict[str, StockFrames],
                    groups: dict[str, tuple[str, set[str]]], as_of: date,
                    indicator_fn: Callable[[StockFrames, date, dict], dict[str, Indicator]] = compute_all,
+                   *, explain: bool = True,
                    ) -> list[ScoreResult]:
-    """indicator_fn：預設每次重算；回測可傳入快取版本（技術面、籌碼面只算一次）。"""
+    """回測可傳入快取指標，並以 explain=False 略過逐項說明，分數仍沿用同一公式。"""
     cfg = settings.scoring
     market_mode = settings.enabled("market_percentile")
     neutral = cfg["missing_value_score"]
@@ -197,12 +213,21 @@ def score_universe(settings: Settings, stocks: dict[str, StockFrames],
     indicators: dict[str, dict[str, Indicator]] = {}
     current: dict[str, dict[str, float | None]] = {}
     insufficient: dict[str, str] = {}
+    cutoff = pd.Timestamp(as_of)
     for sid, s in stocks.items():
-        p = s.prices[s.prices.index <= pd.Timestamp(as_of)]
-        if len(p.dropna(subset=["close"])) < cfg["min_history_days"]:
-            insufficient[sid] = f"股價歷史 {len(p)} 天，少於 {cfg['min_history_days']} 天"
+        p = s.prices
+        if len(p) and p.index.is_monotonic_increasing:
+            end = p.index.searchsorted(cutoff, side="right")
+        elif len(p):
+            p = p[p.index <= cutoff]
+            end = len(p)
+        else:
+            end = 0
+        days = np.count_nonzero(pd.notna(p["close"].to_numpy(copy=False)[:end]))
+        if days < cfg["min_history_days"]:
+            insufficient[sid] = f"股價歷史 {end} 天，少於 {cfg['min_history_days']} 天"
             continue
-        if p.index[-1] != pd.Timestamp(as_of):
+        if not end or p.index[end - 1] != cutoff:
             insufficient[sid] = "當日沒有股價資料"
             continue
         ind = indicator_fn(s, as_of, cfg)
@@ -213,8 +238,13 @@ def score_universe(settings: Settings, stocks: dict[str, StockFrames],
 
     # 2. 指標分數
     scored: dict[str, dict[str, dict]] = {}
+    min_peers = 2 if market_mode else cfg["min_peers"]
+    # 同一天、同一比較群組的指標只排序一次。市場模式的產業組與市值組共用同一個集合。
+    peer_cache: dict[frozenset[str], dict[str, list[float]]] = {}
     for sid, ind in indicators.items():
         scored[sid] = {}
+        members = peers[sid]
+        ranked = peer_cache.setdefault(members, {})
         for key, (_dim, direction, method, _label) in SPEC.items():
             raw = current[sid].get(key)
             entry: dict[str, Any] = {"raw": raw, "self": None, "peer": None}
@@ -222,15 +252,17 @@ def score_universe(settings: Settings, stocks: dict[str, StockFrames],
                 if method == "absolute":
                     entry["score"] = max(0.0, min(100.0, raw * 100))
                 else:
-                    peer_values = [current[p].get(key) for p in peers[sid]]
-                    peer_values = [v for v in peer_values if v is not None]
-                    if len(peer_values) >= (2 if market_mode else cfg["min_peers"]):
-                        entry["peer"] = percentile(peer_values, raw)
+                    if key not in ranked:
+                        ranked[key] = sorted(v for p in members if (v := current[p].get(key)) is not None)
+                    values = ranked[key]
+                    if len(values) >= min_peers:
+                        mid = (bisect_left(values, raw) + bisect_right(values, raw)) * 0.5
+                        entry["peer"] = mid / len(values) * 100
                     if not market_mode:
                         entry["self"] = self_percentile(ind[key], as_of, cfg)
                     parts = [v for v in (entry["self"], entry["peer"]) if v is not None]
                     if parts:
-                        base = float(np.mean(parts))
+                        base = sum(parts) / len(parts)
                         entry["score"] = base if direction > 0 else 100 - base
                 if method == "revenue" and "score" in entry:
                     rc = cfg["revenue_components"]
@@ -248,6 +280,8 @@ def score_universe(settings: Settings, stocks: dict[str, StockFrames],
     # 3. 加權
     results: list[ScoreResult] = []
     small_cap_limit = cfg["small_cap"]["market_cap_threshold"]
+    weight_cache: dict[tuple[str, str, bool], dict[str, float]] = {}
+    quarter_end = as_of.month in (3, 6, 9, 12)
     for sid in stocks:
         if sid in insufficient:
             for h in HORIZONS:
@@ -256,17 +290,21 @@ def score_universe(settings: Settings, stocks: dict[str, StockFrames],
             continue
         cap = stocks[sid].market_cap
         small_cap = bool(cap) and cap < small_cap_limit
-        quarter_end = as_of.month in (3, 6, 9, 12)
         for h in HORIZONS:
             dims: dict[str, float] = {}
             items = []
             for dim in DIMENSIONS:
                 dim_weight = cfg["weights"][h][dim]
-                weights = indicator_weights(settings, h, dim, small_cap)
+                cache_key = h, dim, small_cap
+                if cache_key not in weight_cache:
+                    weight_cache[cache_key] = indicator_weights(settings, h, dim, small_cap)
+                weights = weight_cache[cache_key]
                 dim_score = 0.0
                 for key, w in weights.items():
                     e = scored[sid][key]
                     dim_score += w * e["score"]
+                    if not explain:
+                        continue
                     note = []
                     if not w:
                         note.append("回測無預測力，不計分")
@@ -296,7 +334,7 @@ def score_universe(settings: Settings, stocks: dict[str, StockFrames],
                         **({"streak": e["streak"], "new_high": _clean(e["new_high"])} if "streak" in e else {}),
                         "note": "；".join(note) or None,
                     })
-                for key in locked_indicators(settings, dim):
+                for key in locked_indicators(settings, dim) if explain else ():
                     if horizon_skips(cfg, h, key):
                         continue
                     items.append({
@@ -313,7 +351,7 @@ def score_universe(settings: Settings, stocks: dict[str, StockFrames],
                 "peers": sorted(peers[sid]),
                 "dimensions": {d: {"score": dims[d], "weight": cfg["weights"][h][d]} for d in DIMENSIONS},
                 "indicators": items,
-            }
+            } if explain else {}
             results.append(ScoreResult(sid, as_of, h, "ok", total, dims, breakdown))
     return results
 

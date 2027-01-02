@@ -36,12 +36,18 @@ LEADING_TRIGGERS = {"oversold_reversal", "rs_new_high", "reclaim_ma20"}
 
 
 def _upto(df: pd.DataFrame, as_of: date) -> pd.DataFrame:
+    if df.empty:
+        return df
+    if df.index.is_monotonic_increasing:
+        return df.iloc[:df.index.searchsorted(pd.Timestamp(as_of), side="right")]
     return df[df.index <= pd.Timestamp(as_of)].sort_index()
 
 
 def _upto_series(s: pd.Series | None, as_of: date) -> pd.Series | None:
-    if s is None:
-        return None
+    if s is None or s.empty:
+        return s
+    if s.index.is_monotonic_increasing:
+        return s.iloc[:s.index.searchsorted(pd.Timestamp(as_of), side="right")]
     return s[s.index <= pd.Timestamp(as_of)].sort_index()
 
 
@@ -104,8 +110,8 @@ def institutional_streak(chips: pd.DataFrame, as_of: date, days: int) -> dict | 
     c = _upto(chips, as_of)
     if c.empty or c.index[-1] != pd.Timestamp(as_of):
         return None  # 當日法人資料缺漏不判斷
-    net = c["foreign_net"].fillna(0).astype(float) + c["trust_net"].fillna(0).astype(float)
-    tail = net.iloc[-days:]
+    c = c.iloc[-days:]
+    tail = c["foreign_net"].fillna(0).astype(float) + c["trust_net"].fillna(0).astype(float)
     if len(tail) == days and (tail > 0).all():
         return {"days": days, "net_shares": int(tail.sum())}
     return None

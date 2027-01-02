@@ -118,10 +118,18 @@ class Planner:
     def _frames_on(self, d: date) -> dict[str, StockFrames]:
         """市值依當天收盤 × 股數（股數為目前資料，屬近似）。"""
         out = {}
+        cutoff = pd.Timestamp(d)
         for sid, f in self.frames.items():
             c = self.quoted[sid]
-            c = c[c.index <= pd.Timestamp(d)]
-            cap = self.shares.get(sid) * float(c.iloc[-1]) if self.shares.get(sid) and not c.empty else None
+            cap = None
+            if self.shares.get(sid) and not c.empty:
+                if c.index.is_monotonic_increasing:
+                    end = c.index.searchsorted(cutoff, side="right")
+                else:
+                    c = c[c.index <= cutoff]
+                    end = len(c)
+                if end:
+                    cap = self.shares[sid] * float(c.iat[end - 1])
             out[sid] = replace(f, market_cap=cap)
         return out
 
@@ -136,7 +144,7 @@ class Planner:
         scored = self._scores.get(d)
         if scored is None:
             frames = self._frames_on(d)
-            results = score_universe(s, frames, self.groups, d, indicator_fn=self.indicators)
+            results = score_universe(s, frames, self.groups, d, indicator_fn=self.indicators, explain=False)
             scored = [(r.stock_id, r.horizon, r.total) for r in results if r.status == "ok" and r.total is not None]
             self._scores[d] = scored
         totals = {h: {} for h in HORIZONS}
@@ -159,15 +167,10 @@ class Planner:
         strength = group_strength(self.groups, scope, self.closes, self.taiex, totals[gcfg["score_horizon"]], d, gcfg)
         weak = {f["stock_id"]: f["reason"] for f in weak_group_flags(strength, scope)}
 
-        # 流動性：20 日均量
+        # 只有入選且觸發買進條件的股票才需要計算 20 日均量。
         liq = s.risk["liquidity"]
         lot = s.risk["position"]["lot_size"]
-        illiquid = set()
-        for sid, f in self.frames.items():
-            v = f.prices["volume"][f.prices.index <= pd.Timestamp(d)].tail(20)
-            if v.empty or float(v.mean()) / lot < liq["min_avg_volume_lots"]:
-                illiquid.add(sid)
-
+        cutoff = pd.Timestamp(d)
         selected = {h: select(totals[h], self.groups, s.enabled("top_percent_list"), s.scoring) for h in HORIZONS}
         for sid in sorted(set(selected["short"]) | set(selected["long"])):
             f = self.frames[sid]
@@ -175,7 +178,8 @@ class Planner:
             if not triggers:
                 continue
             reasons = list(blocks.get(sid, []))
-            if sid in illiquid:
+            v = f.prices["volume"][f.prices.index <= cutoff].tail(20)
+            if v.empty or float(v.mean()) / lot < liq["min_avg_volume_lots"]:
                 reasons.append("流動性不足")
             if regime["mode"] == "blocked":
                 reasons.append("大盤燈號偏空")

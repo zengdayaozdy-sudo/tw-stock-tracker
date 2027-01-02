@@ -288,7 +288,10 @@ def simulate(plans: dict[date, DayPlan], prices: dict[str, pd.DataFrame], calend
     if bt_cfg.get("slippage"):
         cerebro.broker.set_slippage_perc(bt_cfg["slippage"])
     closes = {}
-    for sid in sorted(prices):
+    # 每段模擬以現金起算，只有該段曾入選的股票才可能成交或持有。
+    # 全程空手時仍保留一個行情序列，讓模擬按共同日曆逐日記帳。
+    candidates = {c.stock_id for d in calendar.date if d in plans for c in plans[d].candidates}
+    for sid in sorted(candidates or {min(prices)}):
         cerebro.adddata(build_feed(prices[sid], calendar), name=sid)
         close = prices[sid]["close"].dropna().sort_index()
         close = close.loc[calendar[0]:calendar[-1]]

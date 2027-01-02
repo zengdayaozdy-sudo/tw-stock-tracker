@@ -19,11 +19,18 @@ KIND_LABELS = {"industry": "產業", "custom": "自訂"}
 
 def period_return(s: pd.Series, as_of: date, days: int) -> float | None:
     """as_of 當天（含）以前最後一筆收盤，相對 days 個交易日前的報酬。"""
-    s = s[s.index <= pd.Timestamp(as_of)].dropna()
-    if len(s) <= days or s.index[-1] != pd.Timestamp(as_of):
+    cutoff = pd.Timestamp(as_of)
+    if s.empty:
         return None
-    base = float(s.iloc[-1 - days])
-    return float(s.iloc[-1]) / base - 1 if base > 0 else None
+    if s.index.is_monotonic_increasing and not s.hasnans:
+        end = s.index.searchsorted(cutoff, side="right")
+    else:
+        s = s[s.index <= cutoff].dropna()
+        end = len(s)
+    if end <= days or s.index[end - 1] != cutoff:
+        return None
+    base = float(s.iat[end - 1 - days])
+    return float(s.iat[end - 1]) / base - 1 if base > 0 else None
 
 
 def _rank_pct(values: dict[str, float | None]) -> dict[str, float]:

@@ -74,6 +74,55 @@ def test_percentile():
     assert percentile([np.nan], 1) is None
 
 
+@pytest.mark.parametrize("plan", ["free", "sponsor", "pro"])
+def test_replay_preserves_scores_and_float_rounding_with_ties_and_missing_values(plan):
+    from engine.scoring.indicators import DAILY, Indicator
+
+    cfg = load_settings(plan)
+    dates = DATES[-260:]
+    values = {"a": 10, "b": 20, "c": 20, "d": 40, "e": np.nan}
+    stocks = {sid: frames(sid, 0, n=len(dates)) for sid in values}
+    stocks["e"].market_cap = 1
+
+    def indicators(stock, _day, _cfg):
+        raw = np.arange(len(dates), dtype=float)
+        raw[-1] = values[stock.stock_id]
+        if stock.stock_id == "e":
+            raw[:] = np.nan
+        return {"momentum": Indicator(pd.Series(raw, index=dates), DAILY)}
+
+    normal = score_universe(cfg, stocks, {}, AS_OF, indicators)
+    compact = score_universe(cfg, stocks, {}, AS_OF, indicators, explain=False)
+    assert len(normal) == len(compact) == 10
+    for a, b in zip(normal, compact, strict=True):
+        assert a.status == b.status == "ok"
+        assert a.dimensions == b.dimensions and a.total == b.total
+        assert type(b.total) is float and not b.breakdown
+        assert all(type(v) is float for v in b.dimensions.values())
+        row = next(i for i in a.breakdown["indicators"] if i["key"] == "momentum")
+        if a.stock_id == "e":
+            assert row["peer_percentile"] is None
+        else:
+            assert row["peer_percentile"] == percentile([10, 20, 20, 40], values[a.stock_id])
+
+
+def test_peer_sets_overlap_and_do_not_admit_unscored_stocks():
+    from engine.scoring.model import peer_sets
+
+    stocks = {sid: frames(sid, 0) for sid in "abcde"}
+    stocks["e"].industry = None
+    groups = {
+        "甲": ("custom", {"a", "b", "missing"}),
+        "乙": ("custom", {"b", "c"}),
+        "丙": ("industry", {"c", "d", "e"}),
+    }
+    cfg = load_settings("free")
+    cfg.scoring["min_peers"] = 3
+    assert peer_sets(cfg, stocks, groups) == {
+        "a": set("abcd"), "b": set("abc"), "c": set("abcde"), "d": set("abcde"), "e": set("cde")
+    }
+
+
 def test_weights_sum_and_rules():
     free, pro = load_settings("free"), load_settings("pro")
     for s in (free, pro):
